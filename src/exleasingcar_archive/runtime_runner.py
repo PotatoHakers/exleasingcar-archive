@@ -11,9 +11,9 @@ import argparse
 import os
 import subprocess
 import sys
+from collections.abc import Sequence
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Sequence
 
 from .collector import AUCTION_LIST_URL, DEFAULT_DATABASE, DEFAULT_PROFILE_DIR, DEFAULT_RAW_DIR
 from .database import ArchiveDatabase
