@@ -1,8 +1,9 @@
-"""Run bounded five-minute live refreshes from verified per-lot API evidence.
+"""Watch completed-bootstrap English auctions and accelerate verified live lots.
 
-This worker does not infer auction start from card labels or end-time text.
-An auction becomes eligible only while at least one qualified open lot has a
-latest persisted API event with live_bidding=True.
+The worker never infers auction start from card labels or end-time text. It
+polls English auctions at a conservative watch cadence, then switches to the
+five-minute cadence only after a latest per-lot API event reports
+live_bidding=True.
 """
 from __future__ import annotations
 
@@ -30,19 +31,21 @@ from .scheduler import RunBudget, RunLimits
 
 @dataclass(frozen=True, slots=True)
 class LiveAuctionCandidate:
-    """A bootstrapped English auction with at least one source-confirmed live lot."""
+    """A bootstrapped English auction and its current count of explicitly live lots."""
 
     item: BootstrapQueueItem
     live_lot_count: int
 
 
-def _live_auction_candidates(
+def _english_auction_watch_candidates(
     database: ArchiveDatabase,
 ) -> tuple[LiveAuctionCandidate, ...]:
-    """Select auctions using each lot's latest explicit API live-bidding flag.
+    """Return completed-bootstrap English auctions for low-frequency live-state watch.
 
-    FINAL CALL, HOT BID card labels, auction end-time text, and old positive
-    countdowns are deliberately not used as activation evidence.
+    The live_lot_count is based on the latest per-lot API event. It selects the
+    faster five-minute cadence only after the source explicitly reports
+    live_bidding=True; auctions without that evidence remain on the watch
+    cadence and are still polled so the first positive signal is not missed.
     """
     with database._connect() as connection:
         rows = connection.execute(
@@ -53,10 +56,11 @@ def _live_auction_candidates(
                    auction.source_auction_country_name,
                    auction.auction_type_label, auction.auction_status_label,
                    auction.source_url, queue.status, queue.attempts,
-                   queue.last_attempted_at, active.live_lot_count
+                   queue.last_attempted_at,
+                   COALESCE(active.live_lot_count, 0) AS live_lot_count
             FROM auction_bootstrap_queue AS queue
             JOIN auctions AS auction ON auction.id = queue.auction_id
-            JOIN (
+            LEFT JOIN (
                 SELECT lot.auction_id, COUNT(*) AS live_lot_count
                 FROM auction_lots AS lot
                 JOIN auction_events AS event
@@ -68,7 +72,6 @@ def _live_auction_candidates(
                       LIMIT 1
                   )
                 WHERE lot.sale_type = 'open_auction'
-                  AND lot.collection_eligible = 1
                   AND lot.monitoring_completed_at IS NULL
                   AND event.live_bidding = 1
                 GROUP BY lot.auction_id
@@ -131,20 +134,49 @@ def _live_auction_candidates(
     return tuple(candidates)
 
 
+def _latest_live_lot_count(
+    database: ArchiveDatabase,
+    auction_id: str,
+) -> int:
+    """Count unfinished open lots whose newest source API event is explicitly live."""
+    with database._connect() as connection:
+        row = connection.execute(
+            """
+            SELECT COUNT(*)
+            FROM auction_lots AS lot
+            JOIN auctions AS auction ON auction.id = lot.auction_id
+            JOIN auction_events AS event
+              ON event.id = (
+                  SELECT latest.id
+                  FROM auction_events AS latest
+                  WHERE latest.auction_lot_id = lot.id
+                  ORDER BY latest.observed_at DESC, latest.id DESC
+                  LIMIT 1
+              )
+            WHERE auction.exleasingcar_auction_id = ?
+              AND lot.sale_type = 'open_auction'
+              AND lot.monitoring_completed_at IS NULL
+              AND event.live_bidding = 1
+            """,
+            (auction_id,),
+        ).fetchone()
+    return int(row[0]) if row is not None else 0
+
+
 def _due_live_schedule_entries(
     schedule: RoutineSchedule,
-    live_auction_ids: set[str],
+    candidate_auction_ids: set[str],
     *,
     now: datetime,
     limit: int,
 ):
-    """Select due entries only for currently active live candidates.
+    """Select due entries only for currently watched auction candidates.
 
-    Old sidecar entries are retained for restart safety, but inactive auctions
-    must not consume the limit and starve currently active live auctions.
+    Old sidecar entries are retained for restart safety, but auctions no longer
+    in the completed-bootstrap English inventory do not consume the batch limit.
     """
     entries = []
-    for auction_id in sorted(live_auction_ids):
+    for auction_id in sorted(candidate_auction_ids):
         entry = schedule.get(auction_id)
         if entry.next_due_at <= now:
             entries.append(entry)
@@ -156,8 +188,8 @@ def _due_live_schedule_entries(
 def build_argument_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description=(
-            "Run one bounded five-minute live refresh batch using verified "
-            "per-lot live_bidding=True API observations."
+            "Watch completed-bootstrap English auctions and switch to five-minute "
+            "refreshes when the source reports a live open lot."
         )
     )
     parser.add_argument("--database", type=Path, default=DEFAULT_DATABASE)
@@ -171,6 +203,7 @@ def build_argument_parser() -> argparse.ArgumentParser:
     parser.add_argument("--max-catalog-pages-per-run", type=int, default=20)
     parser.add_argument("--max-live-lots-per-run", type=int, default=1500)
     parser.add_argument("--refresh-interval-minutes", type=int, default=5)
+    parser.add_argument("--watch-interval-minutes", type=int, default=15)
     parser.add_argument("--plan-only", action="store_true")
     parser.add_argument("--save-html-snapshots", action="store_true")
     return parser
@@ -184,6 +217,8 @@ def main(argv: list[str] | None = None) -> int:
         raise SystemExit("--page-delay cannot be negative")
     if args.refresh_interval_minutes < 1:
         raise SystemExit("--refresh-interval-minutes must be positive")
+    if args.watch_interval_minutes < 1:
+        raise SystemExit("--watch-interval-minutes must be positive")
 
     try:
         limits = RunLimits(
@@ -204,6 +239,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     lock_path = args.database.parent / "collector.lock"
     refresh_interval = timedelta(minutes=args.refresh_interval_minutes)
+    watch_interval = timedelta(minutes=args.watch_interval_minutes)
 
     try:
         with CollectorProcessLock(lock_path):
@@ -212,7 +248,7 @@ def main(argv: list[str] | None = None) -> int:
             schedule = RoutineSchedule(schedule_path)
             schedule.initialize()
 
-            candidates = _live_auction_candidates(database)
+            candidates = _english_auction_watch_candidates(database)
             now = datetime.now(timezone.utc)
             for candidate in candidates:
                 schedule.register(candidate.item.auction_id, due_at=now)
@@ -227,19 +263,30 @@ def main(argv: list[str] | None = None) -> int:
                 limit=args.max_auctions,
             )
 
-            print(f"Verified live English auctions: {len(candidates)}")
-            print(
-                "Activation evidence: latest per-lot API live_bidding=True "
-                "on a qualified, unfinished open-auction lot."
+            active_auctions = sum(
+                candidate.live_lot_count > 0 for candidate in candidates
             )
-            print(f"Due live refreshes: {len(due)}")
+            active_lots = sum(candidate.live_lot_count for candidate in candidates)
+            print(f"Completed-bootstrap English auctions under watch: {len(candidates)}")
+            print(f"Auctions with explicit live API signal: {active_auctions}")
+            print(f"Open lots currently reporting live_bidding=True: {active_lots}")
+            print(
+                "Cadence: "
+                f"{args.watch_interval_minutes} minutes before a live signal; "
+                f"{args.refresh_interval_minutes} minutes after a live signal."
+            )
+            print(f"Due live/watch refreshes: {len(due)}")
             print(f"Live schedule database: {schedule_path}")
             for candidate in candidates:
                 entry = schedule.get(candidate.item.auction_id)
                 state = "due" if entry.next_due_at <= now else "scheduled"
+                mode = (
+                    f"live ({candidate.live_lot_count} lot(s))"
+                    if candidate.live_lot_count
+                    else "watch (no live signal yet)"
+                )
                 print(
-                    f"  {candidate.item.auction_id}: "
-                    f"{candidate.live_lot_count} live lot(s), {state}, "
+                    f"  {candidate.item.auction_id}: {mode}, {state}, "
                     f"next_due={entry.next_due_at.isoformat()}"
                 )
 
@@ -247,7 +294,7 @@ def main(argv: list[str] | None = None) -> int:
                 print("Plan only: browser not opened; no collection performed.")
                 return 0
             if not due:
-                print("No verified live refresh is due.")
+                print("No live/watch refresh is due.")
                 return 0
 
             collector = ExleasingcarCollector(
@@ -363,14 +410,25 @@ def main(argv: list[str] | None = None) -> int:
                             and latest_scan["status"] == "completed"
                             and not pending_api_pages
                         ):
+                            live_lot_count = _latest_live_lot_count(
+                                database, scheduled.auction_id
+                            )
+                            next_interval = (
+                                refresh_interval if live_lot_count else watch_interval
+                            )
                             schedule.mark_succeeded(
                                 scheduled.auction_id,
                                 at=datetime.now(timezone.utc),
-                                interval=refresh_interval,
+                                interval=next_interval,
+                            )
+                            cadence_label = (
+                                f"live cadence ({args.refresh_interval_minutes} min)"
+                                if live_lot_count
+                                else f"watch cadence ({args.watch_interval_minutes} min)"
                             )
                             print(
-                                f"  {scheduled.auction_id}: live refresh completed; "
-                                f"next check in {args.refresh_interval_minutes} minutes"
+                                f"  {scheduled.auction_id}: refresh completed; "
+                                f"{live_lot_count} live lot(s); next {cadence_label}"
                             )
                         else:
                             print(

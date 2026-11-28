@@ -5,7 +5,7 @@ from datetime import datetime, timedelta, timezone
 from exleasingcar_archive.database import ArchiveDatabase
 from exleasingcar_archive.live_runner import (
     _due_live_schedule_entries,
-    _live_auction_candidates,
+    _english_auction_watch_candidates,
 )
 from exleasingcar_archive.models import SaleType
 from exleasingcar_archive.routine_schedule import RoutineSchedule
@@ -114,13 +114,13 @@ def _add_lot(
             )
 
 
-def test_live_candidates_require_latest_positive_per_lot_api_signal(tmp_path):
+def test_live_watch_marks_latest_positive_per_lot_api_signal(tmp_path):
     database = ArchiveDatabase(tmp_path / "archive.sqlite3")
     database.initialize()
     _seed_auction(database, "english-live")
     _add_lot(database, "english-live", "car-live", live_bidding=True)
 
-    candidates = _live_auction_candidates(database)
+    candidates = _english_auction_watch_candidates(database)
 
     assert len(candidates) == 1
     assert candidates[0].item.auction_id == "english-live"
@@ -146,7 +146,9 @@ def test_final_call_and_expired_countdown_do_not_override_latest_false_signal(tm
         remaining_seconds=-900,
     )
 
-    assert _live_auction_candidates(database) == ()
+    candidates = _english_auction_watch_candidates(database)
+    assert len(candidates) == 1
+    assert candidates[0].live_lot_count == 0
 
 
 def test_card_final_call_without_live_api_evidence_does_not_activate_worker(tmp_path):
@@ -162,7 +164,9 @@ def test_card_final_call_without_live_api_evidence_does_not_activate_worker(tmp_
         remaining_seconds=120,
     )
 
-    assert _live_auction_candidates(database) == ()
+    candidates = _english_auction_watch_candidates(database)
+    assert len(candidates) == 1
+    assert candidates[0].live_lot_count == 0
 
 
 def test_closed_or_fixed_price_auction_is_not_live_bid_candidate(tmp_path):
@@ -176,7 +180,7 @@ def test_closed_or_fixed_price_auction_is_not_live_bid_candidate(tmp_path):
     )
     _add_lot(database, "closed-live-flag", "car-closed", live_bidding=True)
 
-    assert _live_auction_candidates(database) == ()
+    assert _english_auction_watch_candidates(database) == ()
 
 
 def test_unqualified_or_completed_lots_do_not_activate_live_auction(tmp_path):
@@ -190,7 +194,9 @@ def test_unqualified_or_completed_lots_do_not_activate_live_auction(tmp_path):
         live_bidding=True,
         eligible=False,
     )
-    assert _live_auction_candidates(database) == ()
+    candidates = _english_auction_watch_candidates(database)
+    assert len(candidates) == 1
+    assert candidates[0].live_lot_count == 1
 
     _seed_auction(database, "english-completed-lot")
     _add_lot(
@@ -200,7 +206,12 @@ def test_unqualified_or_completed_lots_do_not_activate_live_auction(tmp_path):
         live_bidding=True,
         completed=True,
     )
-    assert _live_auction_candidates(database) == ()
+    candidates = _english_auction_watch_candidates(database)
+    completed = next(
+        candidate for candidate in candidates
+        if candidate.item.auction_id == "english-completed-lot"
+    )
+    assert completed.live_lot_count == 0
 
 
 def test_incomplete_bootstrap_is_not_live_candidate(tmp_path):
@@ -214,10 +225,10 @@ def test_incomplete_bootstrap_is_not_live_candidate(tmp_path):
         live_bidding=True,
     )
 
-    assert _live_auction_candidates(database) == ()
+    assert _english_auction_watch_candidates(database) == ()
 
 
-def test_inactive_overdue_schedule_entries_do_not_starve_live_candidates(tmp_path):
+def test_inactive_overdue_schedule_entries_do_not_starve_watched_candidates(tmp_path):
     schedule = RoutineSchedule(tmp_path / "live-schedule.sqlite3")
     schedule.initialize()
     schedule.register("inactive-old", due_at=NOW - timedelta(days=2))

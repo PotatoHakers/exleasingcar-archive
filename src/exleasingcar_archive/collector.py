@@ -26,7 +26,12 @@ from bs4 import BeautifulSoup, Tag
 from .api_parser import parse_car_update_response
 from .database import ArchiveDatabase, BootstrapQueueItem
 from .detail_parser import parse_vehicle_detail
-from .ingestion import AuctionContext, LotMetadata, store_car_updates
+from .ingestion import (
+    AuctionContext,
+    LotMetadata,
+    store_car_updates,
+    store_open_lot_state_signals,
+)
 from .metadata_parser import (
     ParsedAuctionListing,
     ParsedAuctionLotMetadata,
@@ -771,8 +776,28 @@ class ExleasingcarCollector:
                 and car_id not in completed_before_run
                 and car_id not in completed_during_run
             }
+            signal_only_ids = {
+                car_id
+                for car_id in candidate_open_ids
+                if car_id in updates
+                and car_id not in eligible_car_ids
+                and car_id not in completed_before_run
+                and car_id not in completed_during_run
+                and any(
+                    (
+                        updates[car_id].auction_phase is not None,
+                        updates[car_id].bid_status is not None,
+                        updates[car_id].final_call_active,
+                        updates[car_id].live_bidding is not None,
+                        updates[car_id].auction_end_at is not None,
+                        updates[car_id].remaining_seconds is not None,
+                    )
+                )
+            }
             live_lot_ids = (
-                (eligible_updates & active_open_ids) | promotable_ids
+                (eligible_updates & active_open_ids)
+                | promotable_ids
+                | signal_only_ids
             )
             if run_budget is not None and live_lot_ids:
                 blocked = run_budget.try_consume(live_lots=len(live_lot_ids))
@@ -782,6 +807,21 @@ class ExleasingcarCollector:
                         f"({blocked.value})."
                     )
                     return False
+
+            if signal_only_ids:
+                store_open_lot_state_signals(
+                    self.database,
+                    updates,
+                    auction,
+                    candidate_open_car_ids=signal_only_ids,
+                    eligible_car_ids=eligible_car_ids,
+                    observed_at=captured.observed_at,
+                    lot_metadata={
+                        car_id: lot_metadata[car_id]
+                        for car_id in signal_only_ids
+                        if car_id in lot_metadata
+                    },
+                )
 
             for car_id in sorted(promotable_ids):
                 promoted = self.database.set_auction_lot_qualification(
