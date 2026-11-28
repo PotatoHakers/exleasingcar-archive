@@ -131,6 +131,28 @@ def _live_auction_candidates(
     return tuple(candidates)
 
 
+def _due_live_schedule_entries(
+    schedule: RoutineSchedule,
+    live_auction_ids: set[str],
+    *,
+    now: datetime,
+    limit: int,
+):
+    """Select due entries only for currently active live candidates.
+
+    Old sidecar entries are retained for restart safety, but inactive auctions
+    must not consume the limit and starve currently active live auctions.
+    """
+    entries = []
+    for auction_id in sorted(live_auction_ids):
+        entry = schedule.get(auction_id)
+        if entry.next_due_at <= now:
+            entries.append(entry)
+    return tuple(
+        sorted(entries, key=lambda entry: (entry.next_due_at, entry.auction_id))[:limit]
+    )
+
+
 def build_argument_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description=(
@@ -195,11 +217,15 @@ def main(argv: list[str] | None = None) -> int:
             for candidate in candidates:
                 schedule.register(candidate.item.auction_id, due_at=now)
 
-            due = schedule.due(now=now, limit=args.max_auctions)
             candidate_by_id = {
                 candidate.item.auction_id: candidate for candidate in candidates
             }
-            due = tuple(entry for entry in due if entry.auction_id in candidate_by_id)
+            due = _due_live_schedule_entries(
+                schedule,
+                set(candidate_by_id),
+                now=now,
+                limit=args.max_auctions,
+            )
 
             print(f"Verified live English auctions: {len(candidates)}")
             print(

@@ -3,7 +3,11 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 
 from exleasingcar_archive.database import ArchiveDatabase
-from exleasingcar_archive.live_runner import _live_auction_candidates
+from exleasingcar_archive.live_runner import (
+    _due_live_schedule_entries,
+    _live_auction_candidates,
+)
+from exleasingcar_archive.routine_schedule import RoutineSchedule
 from exleasingcar_archive.models import SaleType
 
 NOW = datetime(2026, 11, 28, 12, 0, tzinfo=timezone.utc)
@@ -211,3 +215,19 @@ def test_incomplete_bootstrap_is_not_live_candidate(tmp_path):
     )
 
     assert _live_auction_candidates(database) == ()
+
+
+def test_inactive_overdue_schedule_entries_do_not_starve_live_candidates(tmp_path):
+    schedule = RoutineSchedule(tmp_path / "live-schedule.sqlite3")
+    schedule.initialize()
+    schedule.register("inactive-old", due_at=NOW - timedelta(days=2))
+    schedule.register("active-live", due_at=NOW - timedelta(hours=1))
+
+    due = _due_live_schedule_entries(
+        schedule,
+        {"active-live"},
+        now=NOW,
+        limit=1,
+    )
+
+    assert [entry.auction_id for entry in due] == ["active-live"]
