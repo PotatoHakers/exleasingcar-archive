@@ -7,9 +7,10 @@ from __future__ import annotations
 
 import argparse
 import sqlite3
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+from .auction_time import parse_same_day_auction_end_for_user
 from .collector import (
     AUCTION_LIST_URL,
     DEFAULT_DATABASE,
@@ -22,7 +23,7 @@ from .collector import (
 from .database import ArchiveDatabase, BootstrapQueueItem
 from .models import AuctionCardMarker
 from .process_lock import CollectorAlreadyRunning, CollectorProcessLock
-from .routine_schedule import RoutineSchedule
+from .routine_schedule import DEFAULT_REFRESH_INTERVAL, RoutineSchedule
 from .scheduler import RunBudget, RunLimits
 
 
@@ -88,6 +89,42 @@ def _completed_bootstrap_items(database: ArchiveDatabase) -> tuple[BootstrapQueu
     return tuple(items)
 
 
+
+
+SAME_DAY_END_REFRESH_INTERVAL = timedelta(hours=2)
+
+
+def _schedule_same_day_end_refresh(
+    schedule: RoutineSchedule,
+    item: BootstrapQueueItem,
+    *,
+    now: datetime,
+    interval: timedelta = SAME_DAY_END_REFRESH_INTERVAL,
+) -> bool:
+    """Bring the next routine check forward while a same-day end is still future."""
+    if parse_same_day_auction_end_for_user(item.auction_status_label, now=now) is None:
+        return False
+    entry = schedule.get(item.auction_id)
+    # Preserve the persisted exponential retry delay after a failed scan.
+    if entry.consecutive_failures:
+        return True
+    anchor = entry.last_success_at or now
+    schedule.reschedule_earlier(item.auction_id, due_at=anchor + interval)
+    return True
+
+
+def _routine_refresh_interval(
+    item: BootstrapQueueItem,
+    *,
+    now: datetime,
+    same_day_interval: timedelta = SAME_DAY_END_REFRESH_INTERVAL,
+) -> timedelta:
+    """Use a two-hour cadence only while today's explicitly labelled end is future."""
+    if parse_same_day_auction_end_for_user(item.auction_status_label, now=now) is not None:
+        return same_day_interval
+    return DEFAULT_REFRESH_INTERVAL
+
+
 def build_argument_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description="Run one bounded batch of due 12-hour routine auction refreshes."
@@ -99,6 +136,7 @@ def build_argument_parser() -> argparse.ArgumentParser:
     parser.add_argument("--auction-list-url", default=AUCTION_LIST_URL)
     parser.add_argument("--max-auctions", type=int, default=10)
     parser.add_argument("--max-detail-pages", type=int, default=30)
+    parser.add_argument("--same-day-end-refresh-hours", type=int, default=2)
     parser.add_argument("--page-delay", type=float, default=1.5)
     parser.add_argument("--max-run-seconds", type=float, default=900)
     parser.add_argument("--max-catalog-pages-per-run", type=int, default=40)
@@ -115,6 +153,8 @@ def main(argv: list[str] | None = None) -> int:
         raise SystemExit("--max-auctions must be a positive integer")
     if args.max_detail_pages < -1:
         raise SystemExit("--max-detail-pages must be -1, 0 or a positive integer")
+    if args.same_day_end_refresh_hours < 1:
+        raise SystemExit("--same-day-end-refresh-hours must be positive")
     if args.page_delay < 0:
         raise SystemExit("--page-delay cannot be negative")
     try:
@@ -142,13 +182,23 @@ def main(argv: list[str] | None = None) -> int:
             schedule.initialize()
             now = datetime.now(timezone.utc)
             candidates = _completed_bootstrap_items(database)
+            local_now = now.astimezone()
+            same_day_interval = timedelta(hours=args.same_day_end_refresh_hours)
             for item in candidates:
                 schedule.register(item.auction_id, due_at=now)
+                _schedule_same_day_end_refresh(
+                    schedule, item, now=local_now, interval=same_day_interval
+                )
             due = schedule.due(now=now, limit=args.max_auctions)
 
             print(f"Completed bootstrap auctions: {len(candidates)}")
             print(f"Routine refreshes due: {len(due)}")
             print(f"Schedule database: {schedule_path}")
+            print(
+                "Same-day end-time cadence: "
+                f"{args.same_day_end_refresh_hours} hour(s) while an explicit "
+                "Today/Сегодня end label is still in the future."
+            )
             if args.plan_only:
                 for item in due:
                     print(f"  due: {item.auction_id} (failures={item.consecutive_failures})")
@@ -255,8 +305,15 @@ def main(argv: list[str] | None = None) -> int:
                                 (scheduled.auction_id,),
                             ).fetchone()
                         if latest_scan is not None and latest_scan["status"] == "completed":
+                            completed_at = datetime.now(timezone.utc)
                             schedule.mark_succeeded(
-                                scheduled.auction_id, at=datetime.now(timezone.utc)
+                                scheduled.auction_id,
+                                at=completed_at,
+                                interval=_routine_refresh_interval(
+                                    item,
+                                    now=completed_at.astimezone(),
+                                    same_day_interval=same_day_interval,
+                                ),
                             )
                             print(f"  {scheduled.auction_id}: routine scan completed")
                         else:

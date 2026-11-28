@@ -1,0 +1,76 @@
+from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
+
+from exleasingcar_archive.collector import DEFAULT_DATABASE, DEFAULT_PROFILE_DIR, DEFAULT_RAW_DIR
+from exleasingcar_archive.runtime_runner import (
+    _bootstrap_is_due,
+    _worker_commands,
+    build_argument_parser,
+)
+
+NOW = datetime(2026, 11, 28, 12, 0, tzinfo=timezone.utc)
+
+
+class FakeDatabase:
+    def __init__(self, progress=None, queue=()):
+        self.progress = progress
+        self.queue = queue
+
+    def get_latest_auction_discovery_progress(self):
+        return self.progress
+
+    def get_bootstrap_queue(self, *, limit, observed_at):
+        assert limit == 1
+        assert observed_at == NOW
+        return self.queue
+
+
+def test_bootstrap_is_due_until_discovery_has_completed():
+    assert _bootstrap_is_due(FakeDatabase(), now=NOW, discovery_refresh_hours=2)
+
+
+def test_bootstrap_discovery_refreshes_after_configured_interval():
+    fresh = FakeDatabase(SimpleNamespace(status="completed", completed_at=(NOW - timedelta(hours=1)).isoformat()))
+    stale = FakeDatabase(SimpleNamespace(status="completed", completed_at=(NOW - timedelta(hours=2)).isoformat()))
+    assert not _bootstrap_is_due(fresh, now=NOW, discovery_refresh_hours=2)
+    assert _bootstrap_is_due(stale, now=NOW, discovery_refresh_hours=2)
+
+
+def test_incomplete_discovery_and_due_bootstrap_queue_are_resumed():
+    incomplete = FakeDatabase(SimpleNamespace(status="in_progress", completed_at=None))
+    fresh_with_due_queue = FakeDatabase(
+        SimpleNamespace(status="completed", completed_at=(NOW - timedelta(minutes=5)).isoformat()),
+        queue=("auction-1",),
+    )
+    assert _bootstrap_is_due(incomplete, now=NOW, discovery_refresh_hours=2)
+    assert _bootstrap_is_due(fresh_with_due_queue, now=NOW, discovery_refresh_hours=2)
+
+
+def test_runtime_parser_defaults_bound_every_phase():
+    args = build_argument_parser().parse_args([])
+    assert args.database == DEFAULT_DATABASE
+    assert args.profile_dir == DEFAULT_PROFILE_DIR
+    assert args.raw_dir == DEFAULT_RAW_DIR
+    assert args.discovery_refresh_hours == 2
+    assert args.same_day_end_refresh_hours == 2
+    assert args.bootstrap_max_auctions == 1
+    assert args.live_max_run_seconds == 40
+    assert args.routine_max_detail_pages_per_run == 16
+
+
+def test_worker_command_sequence_and_discovery_interval():
+    args = build_argument_parser().parse_args([])
+    commands = _worker_commands(args, bootstrap_due=True)
+    assert [name for name, _ in commands] == [
+        "bootstrap/discovery", "live watch/refresh", "routine/detail rotation"
+    ]
+    assert "--discovery-refresh-hours" in commands[0][1]
+    assert commands[0][1][commands[0][1].index("--discovery-refresh-hours") + 1] == "2"
+
+
+def test_runtime_commands_skip_bootstrap_when_inventory_is_fresh():
+    args = build_argument_parser().parse_args([])
+    commands = _worker_commands(args, bootstrap_due=False)
+    assert [name for name, _ in commands] == [
+        "live watch/refresh", "routine/detail rotation"
+    ]

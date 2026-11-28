@@ -112,3 +112,41 @@ def test_success_supports_five_minute_live_cadence(tmp_path):
     )
 
     assert schedule.get("auction-live").next_due_at == completed + timedelta(minutes=5)
+
+
+def test_reschedule_earlier_never_postpones_a_due_time(tmp_path):
+    schedule = RoutineSchedule(tmp_path / "runtime.sqlite3")
+    schedule.initialize()
+    schedule.register("auction-1", due_at=NOW + timedelta(hours=12))
+
+    earlier = NOW + timedelta(hours=2)
+    schedule.reschedule_earlier("auction-1", due_at=earlier)
+    assert schedule.get("auction-1").next_due_at == earlier
+
+    schedule.reschedule_earlier("auction-1", due_at=NOW + timedelta(hours=6))
+    assert schedule.get("auction-1").next_due_at == earlier
+
+
+def test_reschedule_earlier_preserves_already_due_work(tmp_path):
+    schedule = RoutineSchedule(tmp_path / "runtime.sqlite3")
+    schedule.initialize()
+    due = NOW - timedelta(minutes=5)
+    schedule.register("auction-1", due_at=due)
+
+    schedule.reschedule_earlier("auction-1", due_at=NOW + timedelta(hours=2))
+    assert schedule.get("auction-1").next_due_at == due
+
+
+def test_due_rotation_prevents_a_repeatedly_paused_auction_from_starving_others(tmp_path):
+    schedule = RoutineSchedule(tmp_path / "runtime.sqlite3")
+    schedule.initialize()
+    schedule.register("large-auction", due_at=NOW - timedelta(hours=12))
+    schedule.register("other-auction", due_at=NOW - timedelta(hours=1))
+
+    schedule.mark_started("large-auction", at=NOW - timedelta(minutes=1))
+    first = schedule.due(now=NOW, limit=1)
+    assert [entry.auction_id for entry in first] == ["other-auction"]
+
+    schedule.mark_started("other-auction", at=NOW)
+    second = schedule.due(now=NOW, limit=1)
+    assert [entry.auction_id for entry in second] == ["large-auction"]

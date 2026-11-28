@@ -1632,12 +1632,13 @@ class ExleasingcarCollector:
         snapshot_dir: Path,
         run_budget: RunBudget,
         force: bool,
+        refresh_after_seconds: int = 24 * 60 * 60,
     ) -> tuple[Any, int]:
         """Discover and checkpoint every auction-list page before bootstrap work."""
         progress = self.database.start_or_resume_auction_discovery(
             initial_page_url,
             force=force,
-            refresh_after_seconds=24 * 60 * 60,
+            refresh_after_seconds=refresh_after_seconds,
             observed_at=datetime.now(timezone.utc),
         )
         if progress.status == "completed":
@@ -2371,6 +2372,7 @@ class ExleasingcarCollector:
         bootstrap: bool = False,
         rediscover_auctions: bool = False,
         discover_only: bool = False,
+        discovery_refresh_hours: int = 24,
     ) -> CollectorSummary:
         """Run a bounded manual scan or a resumable all-auction bootstrap."""
         if max_auctions < 0:
@@ -2383,6 +2385,12 @@ class ExleasingcarCollector:
             raise TypeError("rediscover_auctions must be bool")
         if not isinstance(discover_only, bool):
             raise TypeError("discover_only must be bool")
+        if (
+            isinstance(discovery_refresh_hours, bool)
+            or not isinstance(discovery_refresh_hours, int)
+            or discovery_refresh_hours < 1
+        ):
+            raise ValueError("discovery_refresh_hours must be a positive integer")
         if rediscover_auctions and not bootstrap:
             raise ValueError("rediscover_auctions requires bootstrap=True")
         if discover_only and not bootstrap:
@@ -2475,6 +2483,7 @@ class ExleasingcarCollector:
                             snapshot_dir=snapshot_dir,
                             run_budget=run_budget,
                             force=rediscover_auctions,
+                            refresh_after_seconds=discovery_refresh_hours * 60 * 60,
                         )
                     )
                     # Ignore auction-list API traffic; it is not scoped to one
@@ -2720,6 +2729,12 @@ def build_argument_parser() -> argparse.ArgumentParser:
         help="Discover every auction-list page and resume the persistent global bootstrap queue",
     )
     parser.add_argument(
+        "--discovery-refresh-hours",
+        type=int,
+        default=24,
+        help="Refresh complete auction-list discovery after this many hours (default: 24)",
+    )
+    parser.add_argument(
         "--rediscover-auctions",
         action="store_true",
         help="Force a fresh auction-list discovery generation (requires --bootstrap)",
@@ -2793,6 +2808,8 @@ def main() -> None:
         raise SystemExit("--max-auctions must be zero (all) or a positive integer")
     if args.max_detail_pages < -1:
         raise SystemExit("--max-detail-pages must be -1, 0 or a positive integer")
+    if args.discovery_refresh_hours < 1:
+        raise SystemExit("--discovery-refresh-hours must be positive")
     if args.rediscover_auctions and not args.bootstrap:
         raise SystemExit("--rediscover-auctions requires --bootstrap")
     if args.discover_only and not args.bootstrap:
@@ -2871,6 +2888,7 @@ def main() -> None:
                 bootstrap=args.bootstrap,
                 rediscover_auctions=args.rediscover_auctions,
                 discover_only=args.discover_only,
+                discovery_refresh_hours=args.discovery_refresh_hours,
             )
             print("\nCollection completed")
             for field, value in asdict(summary).items():

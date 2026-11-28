@@ -84,7 +84,7 @@ class RoutineSchedule:
             )
 
     def due(self, *, now: datetime, limit: int = 20) -> tuple[RoutineScheduleEntry, ...]:
-        """Return oldest due auctions first, with stable ID tie-breaking."""
+        """Return due auctions least-recently-attempted first for fair resumption."""
         current = _timestamp(now)
         if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
             raise ValueError("limit must be a positive integer")
@@ -95,7 +95,8 @@ class RoutineSchedule:
                        consecutive_failures, last_error
                 FROM routine_refresh_schedule
                 WHERE next_due_at <= ?
-                ORDER BY next_due_at, auction_id
+                ORDER BY CASE WHEN last_attempted_at IS NULL THEN 0 ELSE 1 END,
+                         COALESCE(last_attempted_at, ''), next_due_at, auction_id
                 LIMIT ?
                 """,
                 (current, limit),
@@ -202,3 +203,21 @@ class RoutineSchedule:
             consecutive_failures=row[4],
             last_error=row[5],
         )
+
+    def reschedule_earlier(self, auction_id: str, *, due_at: datetime) -> None:
+        """Move an existing due time earlier without postponing already-due work."""
+        due = _timestamp(due_at)
+        with sqlite3.connect(self.path) as connection:
+            cursor = connection.execute(
+                """
+                UPDATE routine_refresh_schedule
+                SET next_due_at = CASE
+                    WHEN next_due_at > ? THEN ?
+                    ELSE next_due_at
+                END
+                WHERE auction_id = ?
+                """,
+                (due, due, auction_id),
+            )
+            if cursor.rowcount != 1:
+                raise KeyError(f"unknown auction schedule: {auction_id}")
