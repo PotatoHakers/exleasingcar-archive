@@ -75,12 +75,6 @@ def _live_auction_candidates(
             ) AS active ON active.auction_id = auction.id
             WHERE queue.status = 'completed'
               AND auction.source_url IS NOT NULL
-              AND (
-                  lower(COALESCE(auction.auction_type_label, ''))
-                      LIKE '%английск%'
-                  OR lower(COALESCE(auction.auction_type_label, ''))
-                      LIKE '%english auction%'
-              )
             ORDER BY active.live_lot_count DESC,
                      auction.exleasingcar_auction_id
             """
@@ -88,6 +82,9 @@ def _live_auction_candidates(
 
         candidates: list[LiveAuctionCandidate] = []
         for row in rows:
+            auction_type = str(row["auction_type_label"] or "").casefold()
+            if "английск" not in auction_type and "english auction" not in auction_type:
+                continue
             markers = connection.execute(
                 """
                 SELECT icon_filename, marker_group, label
