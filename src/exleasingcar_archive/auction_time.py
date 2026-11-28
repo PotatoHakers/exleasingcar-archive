@@ -7,7 +7,8 @@ unchanged in SQLite; this module only derives user-facing text.
 from __future__ import annotations
 
 import re
-from datetime import datetime, time as time_of_day, timedelta
+from datetime import datetime, timedelta
+from datetime import time as time_of_day
 
 SITE_TO_USER_TIME_OFFSET = timedelta(hours=1)
 _CLOCK_PATTERN = re.compile(r"(?<!\d)(?P<hour>\d{1,2}):(?P<minute>[0-5]\d)(?!\d)")
