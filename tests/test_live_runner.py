@@ -7,8 +7,8 @@ from exleasingcar_archive.live_runner import (
     _due_live_schedule_entries,
     _live_auction_candidates,
 )
-from exleasingcar_archive.routine_schedule import RoutineSchedule
 from exleasingcar_archive.models import SaleType
+from exleasingcar_archive.routine_schedule import RoutineSchedule
 
 NOW = datetime(2026, 11, 28, 12, 0, tzinfo=timezone.utc)
 
