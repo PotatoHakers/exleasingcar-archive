@@ -50,6 +50,89 @@ class IngestionSummary:
     events_unchanged: int = 0
 
 
+def store_open_lot_state_signals(
+    database: ArchiveDatabase,
+    updates: Mapping[str, ParsedCarUpdate],
+    auction: AuctionContext,
+    *,
+    candidate_open_car_ids: set[str],
+    eligible_car_ids: set[str],
+    observed_at: datetime | None = None,
+    lot_metadata: Mapping[str, LotMetadata] | None = None,
+) -> int:
+    """Persist only public bidding-state fields for known, unqualified open lots.
+
+    This deliberately does not save highest offers, seller references,
+    account-specific values, or mark the lot collection-eligible. It allows
+    the scheduler to observe the source's explicit live_bidding flag before a
+    lot has passed the archive's separate price qualification rules.
+    """
+    if not isinstance(database, ArchiveDatabase):
+        raise TypeError("database must be an ArchiveDatabase")
+    if not isinstance(auction, AuctionContext):
+        raise TypeError("auction must be an AuctionContext")
+    if not isinstance(candidate_open_car_ids, set) or not all(
+        isinstance(value, str) and value.strip() for value in candidate_open_car_ids
+    ):
+        raise TypeError("candidate_open_car_ids must be a set of non-empty strings")
+    if not isinstance(eligible_car_ids, set) or not all(
+        isinstance(value, str) and value.strip() for value in eligible_car_ids
+    ):
+        raise TypeError("eligible_car_ids must be a set of non-empty strings")
+
+    timestamp = observed_at or datetime.now(timezone.utc)
+    if timestamp.tzinfo is None or timestamp.utcoffset() is None:
+        raise ValueError("observed_at must be timezone-aware")
+    metadata_by_car = lot_metadata or {}
+    inserted = 0
+
+    for car_id in sorted(candidate_open_car_ids - eligible_car_ids):
+        update = updates.get(car_id)
+        if update is None:
+            continue
+        if not isinstance(update, ParsedCarUpdate):
+            raise TypeError(f"Expected ParsedCarUpdate for car {car_id}")
+        if update.source_car_id != car_id:
+            raise ValueError(
+                "Response key does not match ParsedCarUpdate.source_car_id: "
+                f"{car_id!r} != {update.source_car_id!r}"
+            )
+
+        has_state = any(
+            (
+                update.auction_phase is not None,
+                update.bid_status is not None,
+                update.final_call_active,
+                update.live_bidding is not None,
+                update.auction_end_at is not None,
+                update.remaining_seconds is not None,
+            )
+        )
+        if not has_state:
+            continue
+
+        lot = metadata_by_car.get(car_id, LotMetadata())
+        if not isinstance(lot, LotMetadata):
+            raise TypeError(f"Lot metadata for car {car_id} must be LotMetadata")
+        inserted += int(
+            database.record_auction_event(
+                car_id,
+                auction_phase=update.auction_phase,
+                bid_status=update.bid_status,
+                final_call_active=update.final_call_active,
+                live_bidding=update.live_bidding,
+                auction_end_at=update.auction_end_at,
+                remaining_seconds=update.remaining_seconds,
+                observed_at=timestamp,
+                source="catalogue_api_state_watch",
+                exleasingcar_auction_id=auction.exleasingcar_auction_id,
+                displayed_lot_reference=lot.displayed_lot_reference,
+                listing_code_attribute=lot.listing_code_attribute,
+            )
+        )
+    return inserted
+
+
 def store_car_updates(
     database: ArchiveDatabase,
     updates: Mapping[str, ParsedCarUpdate],

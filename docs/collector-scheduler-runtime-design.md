@@ -1,6 +1,6 @@
 # Collector Runtime and Scheduler Design
 
-**Status:** persistent global bootstrap foundation in place; recurring scheduler and source-verification gates remain open for [Issue #45](https://github.com/PotatoHakers/exleasingcar-archive/issues/45).  
+**Status:** persistent bootstrap, 12-hour routine cadence, and conservative English-auction live-state watch/refresh workers are implemented. Windows Task Scheduler installation and a full 24-hour acceptance run remain pending.  
 **Current application schema:** SQLite v19.  
 **Scope:** design and implementation status only. This document does not enable unattended collection, expose the Dashboard, or authorize any R2 operation.
 
@@ -13,7 +13,7 @@ The collector must support one shared due-work planner with configurable interva
 | Initial bootstrap | One-time, explicitly started | Discover every available auction and traverse every catalogue page in bounded, resumable runs. Archive only lots with a qualifying public price. |
 | Routine refresh | Every 12 hours | Refresh known auctions/lots, discover newly listed lots, append observations, and preserve history when listings disappear. |
 | Same-day end-time refresh | Every 2 hours for auctions with an explicit source end-time label today | Preserve the original site value; for user-facing display add the confirmed +1 hour offset. Do not reinterpret an end time as a start time or invent a UTC timezone. |
-| Live-auction refresh | Every 5 minutes for English/open auctions with a known end time within the next 30 minutes or a source FINAL CALL/HOT BID signal | Prefer catalogue/bulk API updates; do not open every vehicle detail page on each cycle. FINAL CALL is a live-priority hint only when the primary auction format is English/open. |
+| Live-auction refresh | Watch completed-bootstrap English/open auctions every 15 minutes; switch to every 5 minutes only after a latest per-lot API event explicitly reports live_bidding=True | Prefer catalogue/bulk API updates; do not open every vehicle detail page on each cycle. The watch cadence discovers the first source live signal without inferring a start time. |
 | Detail enrichment | Lower-frequency rotation, preferably during night hours | Refresh slow-changing vehicle metadata and discover photo/report references. Night-time is an optimization, not an assumption that auctions are inactive. |
 
 Auction state and lot state are separate. An auction may remain active while individual lots have finished bidding. A source-confirmed terminal state stops live polling for that lot only. The end of bidding is not proof of a sale.
@@ -21,7 +21,7 @@ Auction state and lot state are separate. An auction may remain active while ind
 Auction format, auction phase, and lot countdown are independent signals:
 
 - The auction card's primary format label distinguishes English/open, closed, and fixed-price-only offers. A fixed-price option marker beside an English/closed format is an additional Buy Now option, not a replacement for the primary format.
-- FINAL CALL/HOT BID on an auction card may prioritize live refresh only for an English/open auction. The same label on a closed or fixed-price-only card must not activate live bid monitoring.
+- FINAL CALL/HOT BID on an auction card is a display/status hint, not proof that bidding has started. It does not activate the five-minute cadence, even on an English/open auction.
 - A visible label such as "Конец Сегодня 10:28" is an auction end-time label, not proof that bidding has started. Preserve the source value in SQLite and display it one hour later in the owner's local clock (for example, 10:28 → 11:28).
 - Per-lot HOT BID imagery and `counter_to_car_auction_end` timers describe an individual lot; they must not be promoted to auction-level state.
 - Fixed-price-only lots are enriched once and then rechecked on the slower detail rotation. The fixed price is appended to history only when amount/currency/source field changes. Do not poll them on the live-bid cadence.
@@ -34,7 +34,7 @@ The earlier version of this document described the pre-PR #92 collector. That de
 
 ### Implemented
 
-- **Bounded planner primitives:** `scheduler.py` defines work types and deterministic priority ordering for live refresh, bootstrap, scheduled refresh, routine refresh, and detail enrichment. Auction-card parsing now separately exposes primary format, FINAL CALL/HOT BID, and a raw same-day end-time label. These classification/priority properties are not yet connected to the persisted due-work runtime. The manual bounded path remains in source order to avoid starving closed/fixed-price auctions while fairness is not persisted.
+- **Bounded planner primitives:** `scheduler.py` defines work types, deterministic priority ordering, and hard per-run budgets. Auction-card parsing separately exposes primary format, FINAL CALL/HOT BID, and a raw same-day end-time label. The pure priority planner is not yet a unified dispatcher; the routine and live workers below use their own persisted cadences.
 - **Hard per-run limits:** `RunBudget` uses a monotonic deadline and atomically reserves catalogue pages, live-lot updates, and detail-page visits. Failed attempts still consume their reserved budget.
 - **Resumable catalogue scans:** SQLite schema v18 stores per-auction scan generations, completed page checkpoints, page payloads, API response payloads, and cursors. Schema v19 adds a separate global auction-list discovery cursor and page audit trail. An unfinished discovery or per-auction scan resumes from its saved cursor. A page is checkpointed only after successful parsing and persistence.
 - **Persistent global bootstrap queue:** schema v19 stores each discovered auction's source URL and initial-bootstrap state. Queue entries survive process restarts, use oldest-attempt-first ordering, retain in-progress scans for resume, and apply bounded retry delays to failed work. Cards with an auction ID but no navigable source URL remain visible as blocked entries instead of stopping discovery or being silently discarded; a later discovery can release them if a link appears. A completed bootstrap scan is not re-queued by a repeated discovery pass. The `--bootstrap`, `--discover-only`, `--plan-only`, and `--rediscover-auctions` CLI modes expose this first-pass workflow.
@@ -43,14 +43,16 @@ The earlier version of this document described the pre-PR #92 collector. That de
 - **Per-process exclusion:** the manual collector uses a non-blocking OS-level lock before database initialization or browser startup. The default lock is shared across CLI runs in the checkout.
 - **Read-only validation report:** `real_site_validation_report.py` checks schema version, SQLite integrity, foreign keys, expected tables, catalogue progress, pending deferred API work, price coverage, and media-discovery aggregates.
 - **Source-only CI:** GitHub Actions runs Ruff and pytest. It does not authenticate to Exleasingcar or access the private archive/R2.
-- **Local global bootstrap:** the collector can crawl and checkpoint the auction-list pages, persist a first-pass queue, resume bounded batches, and report queue completion. It remains manually invoked; no Task Scheduler job or remote collection runtime is installed.
+- **Persistent routine refresh:** `routine_runner.py` maintains a separate sidecar cadence and refreshes completed-bootstrap auctions every 12 hours. It is a bounded one-shot process with resumable catalogue checkpoints and retry backoff.
+- **Persistent live-state watch:** `live_runner.py` watches completed-bootstrap English auctions every 15 minutes. Once the latest event for an unfinished open lot explicitly reports `live_bidding=True`, that auction switches to a five-minute cadence. For known open lots that are not yet price-qualified, only public event-state fields are saved; prices and seller references are not written and eligibility is not changed.
+- **Windows launch wrappers:** PowerShell scripts set the repository `src/` import path and invoke the active virtual environment. The workers are still manually invoked until the owner configures Windows Task Scheduler.
 
 ### Still not implemented
 
-- The pure due-work planner is **not yet integrated** with the recurring collector runtime. The new persistent queue covers the one-time global bootstrap only; it does not yet calculate and persist next-due timestamps for the daily routine, same-day, five-minute live, or separate detail-enrichment cadences. Manual non-bootstrap collection retains its existing source/manual selection behavior.
-- There is no host timer, systemd service, cloud worker, or unattended collection.
+- A unified due-work dispatcher is not implemented. The 12-hour routine and the live watch/five-minute refresh cadences are implemented as separate bounded workers. The two-hour same-day end-time cadence and a separate persisted detail-enrichment cadence are still outstanding.
+- No Windows Task Scheduler job, systemd service, cloud worker, or unattended collection has been installed. The owner must configure the documented PowerShell wrappers under the same interactive Windows account.
 - The collector still launches a visible persistent Chromium profile and uses the current local credential-store integration. This is not yet a supported cloud authentication design.
-- The auction-list card exposes a same-day end-time label on some auctions. The owner confirmed that the site clock is +1 hour behind the owner's local clock; the 25 Nov API countdown sample independently corroborates this. Raw values remain stored unchanged; dashboard/report display is shifted by +1 hour. There is still no verified scheduled trading-start field or authoritative auction-level live/inactive signal.
+- The auction-list card exposes a same-day end-time label on some auctions. The owner confirmed that the site clock is +1 hour behind the owner's local clock; the 25 Nov API countdown sample independently corroborates this. Raw values remain stored unchanged; dashboard/report display is shifted by +1 hour. There is still no verified scheduled trading-start field or authoritative auction-level live/inactive signal, so the watch cadence starts from completed bootstrap and never interprets the end-time label as a start.
 - The current API fields `auction_end_at`, `remaining_seconds`, `live_bidding`, `auction_phase`, and `bid_status` are lot-level observations. They must not be repurposed as an auction start-time signal.
 - The Dashboard remains loopback-only and has no remote authentication/TLS layer. Do not expose it publicly.
 
@@ -206,7 +208,7 @@ For every observation, retain the raw field name, source (catalogue HTML, detail
 1. **Finish API capture reliability:** PR #98 is merged; the 25 Nov real-site run still showed a `Network.getResponseBody` warning, so verify whether the remaining response race can be reduced further.
 2. **Complete real-site qualification:** process the pending detail queue in bounded runs; verify price categories, completed-lot behavior, excluded hidden-bid lots, Buy Now eligibility, and media associations.
 3. **Complete bootstrap coverage:** traverse all discovered auctions and catalogue pages using a persisted fair work queue. Do not mark bootstrap complete globally until every discovered auction scan is complete.
-4. **Integrate the planner:** persist due-work state and connect live, bootstrap, same-day end-time, routine, and detail work to the real collector adapters. Add tests for fairness, missed triggers, stale/missing signals, crash resume, and one-writer operation.
+4. **Complete the remaining cadences:** add the two-hour same-day end-time refresh, a separate persisted detail-enrichment cadence, and a unified dispatcher/fairness layer. The 12-hour routine and 15-minute watch / five-minute live workers are already implemented as bounded one-shot processes.
 5. **Prepare the local runtime:** confirm the laptop's persistent storage, interactive Windows account, private SSH access, and a separate encrypted backup destination. No paid host is planned.
 6. **Operational rehearsal:** manually run bounded jobs on the laptop; test crash recovery, delayed/missed triggers, the reported 15-minute session expiry, manual reauthentication, and database restoration. Keep the Dashboard loopback-only.
 7. **R2 media archive:** only after the separate usage guard and explicit operation-level authorization are ready; no live R2 operations before that.
@@ -223,6 +225,6 @@ The following runtime choices are now set:
 - **Backups:** use a separate encrypted local disk or another existing computer for the zero-spend baseline. R2 may be considered as an additional private destination after the usage guard is complete and specific live operations are separately authorized.
 - **R2:** keep it for object storage (media and, later, a guarded backup destination), not compute or the live SQLite database. No live R2 operation is authorized.
 
-Still open are implementation and acceptance gates, not infrastructure-provider choices: persist and integrate the due-work queue; verify source semantics and real-site coverage; prove session behavior under repeated runs; test backup restoration; and finish the R2 usage guard before any live R2 use.
+Still open are implementation and acceptance gates, not infrastructure-provider choices: complete the same-day and detail cadences; verify the per-lot live signal against current real-site behavior; prove session behavior and crash recovery over repeated runs; test backup restoration; and finish the R2 usage guard before any live R2 use.
 
 Until these decisions and source-verification gates are satisfied, collection remains manually started and bounded. No unattended cloud collector or public Dashboard should be enabled.
