@@ -97,3 +97,18 @@ def test_invalid_inputs_and_unknown_auction_are_rejected(tmp_path):
         schedule.mark_started("missing", at=NOW)
     with pytest.raises(KeyError, match="unknown auction"):
         schedule.mark_succeeded("missing", at=NOW)
+
+
+def test_success_supports_five_minute_live_cadence(tmp_path):
+    schedule = RoutineSchedule(tmp_path / "runtime.sqlite3")
+    schedule.initialize()
+    schedule.register("auction-live", due_at=NOW)
+    completed = NOW + timedelta(minutes=2)
+
+    schedule.mark_succeeded(
+        "auction-live",
+        at=completed,
+        interval=timedelta(minutes=5),
+    )
+
+    assert schedule.get("auction-live").next_due_at == completed + timedelta(minutes=5)
