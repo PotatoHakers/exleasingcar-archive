@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import re
 from datetime import datetime, timedelta
+from datetime import time as time_of_day
 
 SITE_TO_USER_TIME_OFFSET = timedelta(hours=1)
 _CLOCK_PATTERN = re.compile(r"(?<!\d)(?P<hour>\d{1,2}):(?P<minute>[0-5]\d)(?!\d)")
@@ -96,3 +97,46 @@ def format_auction_time_for_user(value: str | None) -> str | None:
                 break
 
     return result
+
+
+_TODAY_LABEL_PATTERN = re.compile(r"(?:\bсегодня\b|\btoday\b)", re.IGNORECASE)
+
+
+def parse_same_day_auction_end_for_user(
+    value: str | None,
+    *,
+    now: datetime | None = None,
+) -> datetime | None:
+    """Return a future local end instant only for an explicit Today/Сегодня label.
+
+    The source clock is documented as one hour behind the owner's local clock.
+    Only the explicit same-day marker is scheduling evidence; Tomorrow, FINAL
+    CALL, countdowns, and bare clock values are not.
+    """
+    if value is None or not _TODAY_LABEL_PATTERN.search(value):
+        return None
+    match = _CLOCK_PATTERN.search(value)
+    if match is None:
+        return None
+
+    hour = int(match.group("hour"))
+    minute = int(match.group("minute"))
+    if hour > 23:
+        return None
+
+    local_now = now if now is not None else datetime.now().astimezone()
+    if (
+        not isinstance(local_now, datetime)
+        or local_now.tzinfo is None
+        or local_now.utcoffset() is None
+    ):
+        raise ValueError("now must be a timezone-aware datetime")
+
+    source_now = local_now - SITE_TO_USER_TIME_OFFSET
+    source_end = datetime.combine(
+        source_now.date(),
+        time_of_day(hour=hour, minute=minute),
+        tzinfo=local_now.tzinfo,
+    )
+    user_end = source_end + SITE_TO_USER_TIME_OFFSET
+    return user_end if user_end > local_now else None

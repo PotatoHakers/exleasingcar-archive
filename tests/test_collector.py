@@ -2035,3 +2035,8 @@ def test_catalogue_mismatch_is_saved_as_unexpected_page_and_left_uncheckpointed(
     assert diagnostic["http_status"] == 200
     assert diagnostic["requested_url"] == requested_url
     assert diagnostic["final_url"] == final_url
+
+
+def test_collector_parser_supports_configurable_auction_discovery_interval():
+    args = build_argument_parser().parse_args(["--discovery-refresh-hours", "2"])
+    assert args.discovery_refresh_hours == 2

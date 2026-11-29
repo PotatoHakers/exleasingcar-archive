@@ -14,6 +14,7 @@ __pycache__/
 htmlcov/
 
 # Local data and downloaded pages
+data/runtime_logs/
 data/raw/
 data/exports/
 data/browser_profile/
