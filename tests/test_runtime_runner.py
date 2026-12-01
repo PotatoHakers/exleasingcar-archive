@@ -1,8 +1,8 @@
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
-from exleasingcar_archive.collector import DEFAULT_DATABASE, DEFAULT_PROFILE_DIR, DEFAULT_RAW_DIR
 from exleasingcar_archive import runtime_runner
+from exleasingcar_archive.collector import DEFAULT_DATABASE, DEFAULT_PROFILE_DIR, DEFAULT_RAW_DIR
 from exleasingcar_archive.database import ArchiveDatabase
 from exleasingcar_archive.runtime_runner import (
     _bootstrap_is_due,
