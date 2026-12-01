@@ -6,7 +6,7 @@ does not run without the owner interactive Windows session.
 
 ## Work included in each cycle
 
-The task wakes the dispatcher once per minute. The dispatcher runs due phases
+The task triggers the dispatcher once per minute. The dispatcher runs due phases
 sequentially and each child uses the existing collector.lock:
 
 1. **Bootstrap and inventory discovery** resumes pending/in-progress auctions
@@ -28,29 +28,76 @@ Each phase is a bounded one-shot process. Work that does not fit remains
 checkpointed or due for a later invocation. Retry backoff and the global
 bootstrap queue remain persisted. A separate runtime.lock prevents two
 dispatcher cycles from overlapping; children still share collector.lock with
-manually invoked collector workers. Task Scheduler is configured to ignore a
-new trigger while a previous cycle is still running.
+manually invoked collector workers. Task Scheduler is configured to ignore
+a new trigger while a previous cycle is still running, so the effective
+cadence can be slower than one minute. Live and routine workers also print
+their API, price, event, detail-qualification, and capture-warning counters.
+
+## Select the database explicitly
+
+The production archive is `data\exleasingcar_archive.sqlite3`. The current
+collector CLI default remains `data\fresh_api_test.sqlite3`; this prevents an
+accidental manual invocation from silently targeting production.
+
+The task installer defaults to the production archive and refuses to register
+the task if the selected database file does not already exist. A test database
+can still be selected explicitly with:
+
+    .\scripts\install_24h_runtime_task.ps1 -DatabasePath data\fresh_api_test.sqlite3
+
+The installer passes the resolved database path to the runtime dispatcher.
+It does not create an empty database.
 
 ## Before the 24-hour run
 
-1. Merge the runtime PR and pull the updated master branch.
-2. Confirm the archive DB and existing authenticated Chromium profile are
-   present at the paths you intend to use. Do not copy a live SQLite database
-   over an existing one.
-3. From the repository root, inspect the plan without collecting:
+1. Merge the runtime-preparation PR and pull the updated master branch.
+2. Confirm that the intended database file and existing authenticated
+   Chromium profile are present. Do not copy a live SQLite database over an
+   existing one.
+3. If the test task is still registered/running, stop and remove it before
+   switching its database target:
 
-       .\scripts\run_runtime.ps1 --plan-only
+       Stop-ScheduledTask -TaskName "ExleasingcarArchive-24hRuntime" -ErrorAction SilentlyContinue
+       .\scripts\uninstall_24h_runtime_task.ps1
 
-   Plan-only does not open Chromium or collect data. It reports the bootstrap
-   inventory, live watch cadence, and routine due work.
-4. Start the task only when ready for the supervised test:
+   The collector writes page checkpoints and releases its OS locks when the
+   interrupted process exits. Do not delete the lock files.
+4. Inspect the production archive plan without opening Chromium or collecting:
 
-       .\scripts\install_24h_runtime_task.ps1
+       .\scripts\run_runtime.ps1 --database data\exleasingcar_archive.sqlite3 --plan-only
 
-   The task starts shortly after registration and repeats once per minute for
-   24 hours. It runs as the current interactive user with limited privileges;
-   it does not store a password or elevate. Each task invocation appends its
-   stdout/stderr and exit status to data/runtime_logs/runtime-YYYYMMDD.log.
+   Plan-only does not open a browser or collect data. It does initialize the
+   existing database and apply pending schema migrations before reporting the
+   bootstrap inventory, live watch cadence, and routine due work. Take a normal
+   backup first and confirm that this is the intended existing archive file.
+5. Register the task against the production archive:
+
+       .\scripts\install_24h_runtime_task.ps1 -DatabasePath data\exleasingcar_archive.sqlite3
+
+   The first run starts shortly after registration and repeats every minute
+   for 24 hours. The task runs as the current interactive user with limited
+   privileges; it does not store a password or elevate. Each invocation
+   appends stdout/stderr and its exit status to
+   `data\runtime_logs\runtime-YYYYMMDD.log`.
+6. Verify that the task is registered and the task action points to the
+   intended database:
+
+       Get-ScheduledTask -TaskName "ExleasingcarArchive-24hRuntime"
+       Get-ScheduledTaskInfo -TaskName "ExleasingcarArchive-24hRuntime"
+
+## Production go/no-go checks
+
+Do not judge a run only by a zero process exit code. Review the persisted
+bootstrap queue, page checkpoints, pending/deferred API queues, detail
+coverage, price observations, and auction events. An API response that is
+captured but not yet processed can be normal while sale modes remain unknown;
+it must remain durably queued until enrichment classifies the lot. Persistent
+capture warnings, repeated unfinished pages, or zero API lot updates where
+eligible open lots and usable API data are present need investigation before
+expanding the run to production.
+
+Run the existing read-only validation and coverage reports against the target
+database before and after the test. Compare with the pre-test baseline.
 
 ## During the run
 
@@ -69,14 +116,13 @@ non-zero exit code so the failed cycle is visible.
 
 After 24 hours, stop/remove the task:
 
-       .\scripts\uninstall_24h_runtime_task.ps1
+    .\scripts\uninstall_24h_runtime_task.ps1
 
 Then run the existing read-only validation and coverage reports against the
-archive DB. Review SQLite integrity and foreign keys, bootstrap queue status,
-catalogue page checkpoints, deferred API work, last API/detail check times,
-price observations, and auction events. Compare them with the pre-test report
-rather than judging success only by the task Last Run Result.
+same archive DB. Review SQLite integrity and foreign keys, bootstrap queue
+status, catalogue page checkpoints, deferred API work, last API/detail check
+times, price observations, and auction events. Compare them with the pre-test
+report rather than judging success only by the task Last Run Result.
 
-The installer is not run by this PR. No live collector run, scheduler
-registration, database reset, media binary download, or R2 operation is
-part of the code change.
+This code change does not install a task, start a collector, reset a database,
+download media binaries, or perform R2 operations.
