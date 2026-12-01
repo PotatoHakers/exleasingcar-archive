@@ -70,6 +70,7 @@ It does not create an empty database.
 5. Inspect the production archive plan without opening Chromium or collecting:
 
        .\scripts\run_runtime.ps1 --database data\exleasingcar_archive.sqlite3 --plan-only
+
    Plan-only does not open a browser or collect data. It does initialize the
    existing database and apply pending schema migrations before reporting the
    bootstrap inventory, live watch cadence, and routine due work. Take a normal
