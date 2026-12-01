@@ -24,6 +24,7 @@ from .database import ArchiveDatabase, BootstrapQueueItem
 from .models import AuctionCardMarker
 from .process_lock import CollectorAlreadyRunning, CollectorProcessLock
 from .routine_schedule import DEFAULT_REFRESH_INTERVAL, RoutineSchedule
+from .runtime_diagnostics import print_ingestion_summary
 from .scheduler import RunBudget, RunLimits
 
 
@@ -333,6 +334,7 @@ def main(argv: list[str] | None = None) -> int:
                 finally:
                     context.close()
 
+            print_ingestion_summary(collector, phase="Routine/detail rotation")
             print(f"Routine refresh batch finished: {processed}/{len(due)} attempted")
             return 0
     except CollectorAlreadyRunning as exc:
