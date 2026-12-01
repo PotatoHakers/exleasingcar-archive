@@ -2,6 +2,8 @@ from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 from exleasingcar_archive.collector import DEFAULT_DATABASE, DEFAULT_PROFILE_DIR, DEFAULT_RAW_DIR
+from exleasingcar_archive import runtime_runner
+from exleasingcar_archive.database import ArchiveDatabase
 from exleasingcar_archive.runtime_runner import (
     _bootstrap_is_due,
     _worker_commands,
@@ -74,3 +76,25 @@ def test_runtime_commands_skip_bootstrap_when_inventory_is_fresh():
     assert [name for name, _ in commands] == [
         "live watch/refresh", "routine/detail rotation"
     ]
+def test_runtime_plan_only_initializes_existing_database_before_reading(tmp_path, monkeypatch):
+    database_path = tmp_path / "archive.sqlite3"
+    database_path.touch()
+    worker_names = []
+
+    def fake_run_worker(name, command, *, repository_root, plan_only):
+        assert plan_only is True
+        worker_names.append(name)
+        return 0
+
+    monkeypatch.setattr(runtime_runner, "_run_worker", fake_run_worker)
+
+    assert runtime_runner.main(
+        ["--database", str(database_path), "--plan-only"]
+    ) == 0
+
+    assert worker_names == [
+        "bootstrap inventory",
+        "live watch/refresh",
+        "routine/detail rotation",
+    ]
+    assert ArchiveDatabase(database_path).get_bootstrap_queue_summary().total == 0
