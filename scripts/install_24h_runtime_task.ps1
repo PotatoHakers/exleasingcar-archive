@@ -1,8 +1,8 @@
+$ErrorActionPreference = "Stop"
+
 param(
     [string]$DatabasePath = "data\exleasingcar_archive.sqlite3"
 )
-
-$ErrorActionPreference = "Stop"
 
 $taskName = "ExleasingcarArchive-24hRuntime"
 $repositoryRoot = Split-Path -Parent $PSScriptRoot

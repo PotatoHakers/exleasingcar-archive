@@ -62,15 +62,19 @@ It does not create an empty database.
 
    The collector writes page checkpoints and releases its OS locks when the
    interrupted process exits. Do not delete the lock files.
-4. Inspect the production archive plan without opening Chromium or collecting:
+4. While the test task is stopped, capture a read-only baseline report:
+
+       .\.venv\Scripts\python.exe .\real_site_validation_report.py .\data\exleasingcar_archive.sqlite3
+
+   The report opens SQLite in read-only mode and does not contact the website.
+5. Inspect the production archive plan without opening Chromium or collecting:
 
        .\scripts\run_runtime.ps1 --database data\exleasingcar_archive.sqlite3 --plan-only
-
    Plan-only does not open a browser or collect data. It does initialize the
    existing database and apply pending schema migrations before reporting the
    bootstrap inventory, live watch cadence, and routine due work. Take a normal
    backup first and confirm that this is the intended existing archive file.
-5. Register the task against the production archive:
+6. Register the task against the production archive:
 
        .\scripts\install_24h_runtime_task.ps1 -DatabasePath data\exleasingcar_archive.sqlite3
 
@@ -79,7 +83,7 @@ It does not create an empty database.
    privileges; it does not store a password or elevate. Each invocation
    appends stdout/stderr and its exit status to
    `data\runtime_logs\runtime-YYYYMMDD.log`.
-6. Verify that the task is registered and the task action points to the
+7. Verify that the task is registered and the task action points to the
    intended database:
 
        Get-ScheduledTask -TaskName "ExleasingcarArchive-24hRuntime"
