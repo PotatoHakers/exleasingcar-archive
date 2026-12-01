@@ -2,13 +2,24 @@ param(
     [string]$DatabasePath = "data\exleasingcar_archive.sqlite3"
 )
 
-$taskName = "Exleasingcarparam(
-    [string]$DatabasePath = "data\exleasingcar_archive.sqlite3"
-)
-
 $ErrorActionPreference = "Stop"
 
-$taskName -ErrorAction SilentlyContinue
+$taskName = "ExleasingcarArchive-24hRuntime"
+$repositoryRoot = Split-Path -Parent $PSScriptRoot
+$runner = Join-Path $repositoryRoot "scripts\run_runtime.ps1"
+if (-not (Test-Path -LiteralPath $runner -PathType Leaf)) {
+    throw "Runtime wrapper not found: $runner"
+}
+
+if (-not [System.IO.Path]::IsPathRooted($DatabasePath)) {
+    $DatabasePath = Join-Path $repositoryRoot $DatabasePath
+}
+$DatabasePath = [System.IO.Path]::GetFullPath($DatabasePath)
+if (-not (Test-Path -LiteralPath $DatabasePath -PathType Leaf)) {
+    throw "Archive database does not exist: $DatabasePath. The installer will not create an empty database."
+}
+
+$existingTask = Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
 if ($existingTask -and $existingTask.State -eq "Running") {
     throw "Task $taskName is running. Stop the current task before changing its database target."
 }
