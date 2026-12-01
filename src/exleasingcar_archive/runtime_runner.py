@@ -153,6 +153,8 @@ def main(argv: list[str] | None = None) -> int:
     try:
         with CollectorProcessLock(runtime_lock_path):
             database = ArchiveDatabase(args.database)
+            # Apply any pending schema migrations before querying the archive.
+            database.initialize()
             now = datetime.now(timezone.utc)
             bootstrap_due = _bootstrap_is_due(database, now=now, discovery_refresh_hours=args.discovery_refresh_hours)
             progress = database.get_latest_auction_discovery_progress()
