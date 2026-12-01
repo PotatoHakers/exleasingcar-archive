@@ -8,6 +8,8 @@ if (-not (Test-Path -LiteralPath $python -PathType Leaf)) {
 }
 
 $exitCode = 1
+$logFile = $null
+$cycleStarted = $false
 $previousPythonPath = $env:PYTHONPATH
 $previousPythonUtf8 = $env:PYTHONUTF8
 Push-Location $repositoryRoot
@@ -18,16 +20,26 @@ try {
     New-Item -ItemType Directory -Path $logDirectory -Force | Out-Null
     $logFile = Join-Path $logDirectory ("runtime-" + (Get-Date -Format "yyyyMMdd") + ".log")
     "===== runtime cycle started: $(Get-Date -Format o) =====" | Out-File -FilePath $logFile -Append -Encoding utf8
+    $cycleStarted = $true
 
-    # Redirect native stderr into the success stream before Tee-Object.
-    # This avoids PowerShell 5 turning Python tracebacks into terminating
-    # NativeCommandError records when ErrorActionPreference is Stop.
-    & $python -m exleasingcar_archive.runtime_runner @args 2>&1 |
-        Tee-Object -FilePath $logFile -Append
-    $exitCode = $LASTEXITCODE
-
-    "===== runtime cycle finished: $(Get-Date -Format o); exit=$exitCode =====" |
-        Out-File -FilePath $logFile -Append -Encoding utf8
+    try {
+        # -u makes parent and child Python progress visible in the log immediately.
+        # Redirect native stderr before Tee-Object so tracebacks stay in the log
+        # without PowerShell 5 escalating NativeCommandError.
+        & $python -u -m exleasingcar_archive.runtime_runner @args 2>&1 |
+            Tee-Object -FilePath $logFile -Append
+        $exitCode = $LASTEXITCODE
+    }
+    catch {
+        $exitCode = 1
+        ($_ | Out-String) | Out-File -FilePath $logFile -Append -Encoding utf8
+    }
+    finally {
+        if ($cycleStarted) {
+            "===== runtime cycle finished: $(Get-Date -Format o); exit=$exitCode =====" |
+                Out-File -FilePath $logFile -Append -Encoding utf8
+        }
+    }
 }
 finally {
     if ($null -eq $previousPythonPath) {
