@@ -46,12 +46,14 @@ def _bootstrap_is_due(database: ArchiveDatabase, *, now: datetime, discovery_ref
 
 
 def build_argument_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description="Run one sequential, bounded collector cycle for a supervised 24-hour test.")
+    parser = argparse.ArgumentParser(description="Run collector phases in one long-lived authenticated browser session.")
     parser.add_argument("--database", type=Path, default=DEFAULT_DATABASE)
     parser.add_argument("--profile-dir", type=Path, default=DEFAULT_PROFILE_DIR)
     parser.add_argument("--raw-dir", type=Path, default=DEFAULT_RAW_DIR)
     parser.add_argument("--auction-list-url", default=AUCTION_LIST_URL)
     parser.add_argument("--plan-only", action="store_true")
+    parser.add_argument("--run-hours", type=float, default=24, help="Session duration in hours; 0 runs until manually stopped.")
+    parser.add_argument("--poll-interval-seconds", type=float, default=30)
     parser.add_argument("--discovery-refresh-hours", type=int, default=2)
     parser.add_argument("--same-day-end-refresh-hours", type=int, default=2)
     parser.add_argument("--bootstrap-max-auctions", type=int, default=1)
@@ -141,13 +143,23 @@ def main(argv: list[str] | None = None) -> int:
     for field in positive_ints:
         if getattr(args, field) < 1:
             raise SystemExit(f"--{field.replace('_', '-')} must be positive")
-    for field in ("bootstrap_max_run_seconds", "live_max_run_seconds", "routine_max_run_seconds"):
+    for field in (
+        "bootstrap_max_run_seconds",
+        "live_max_run_seconds",
+        "routine_max_run_seconds",
+    ):
         if getattr(args, field) <= 0:
             raise SystemExit(f"--{field.replace('_', '-')} must be positive")
     if args.page_delay < 0:
         raise SystemExit("--page-delay cannot be negative")
+    if args.run_hours < 0:
+        raise SystemExit("--run-hours must be zero (unlimited) or positive")
+    if args.poll_interval_seconds <= 0:
+        raise SystemExit("--poll-interval-seconds must be positive")
     if not args.database.is_file():
-        raise SystemExit(f"Archive database not found: {args.database}. Complete the initial bootstrap first.")
+        raise SystemExit(
+            f"Archive database not found: {args.database}. Complete the initial bootstrap first."
+        )
 
     pause_path = site_access_pause_path(args.database)
     if not args.plan_only:
@@ -159,6 +171,10 @@ def main(argv: list[str] | None = None) -> int:
             )
             return 0
 
+        from .runtime_session import run_persistent_session
+
+        return run_persistent_session(args)
+
     repository_root = Path(__file__).resolve().parents[2]
     runtime_lock_path = args.database.parent / "runtime.lock"
     try:
@@ -167,41 +183,61 @@ def main(argv: list[str] | None = None) -> int:
             # Apply any pending schema migrations before querying the archive.
             database.initialize()
             now = datetime.now(timezone.utc)
-            bootstrap_due = _bootstrap_is_due(database, now=now, discovery_refresh_hours=args.discovery_refresh_hours)
+            bootstrap_due = _bootstrap_is_due(
+                database,
+                now=now,
+                discovery_refresh_hours=args.discovery_refresh_hours,
+            )
             progress = database.get_latest_auction_discovery_progress()
             queue = database.get_bootstrap_queue_summary(observed_at=now)
-            print("24-hour runtime cycle")
+            print("Long-lived shared-browser runtime plan")
             print(f"Archive database: {args.database}")
-            print(f"Runtime lock: {runtime_lock_path}")
-            print("Auction-list discovery: " + ("not completed / resumable" if progress is None or progress.status != "completed" else f"last completed {progress.completed_at}"))
-            print(f"Bootstrap queue: {queue.completed} completed, {queue.in_progress} in progress, {queue.pending} pending, {queue.deferred} deferred, {queue.blocked} blocked.")
-            print(f"Bootstrap/discovery due: {'yes' if bootstrap_due else 'no'}; refresh horizon {args.discovery_refresh_hours} hour(s).")
-
-            if args.plan_only:
-                inventory_command = [sys.executable, "-m", "exleasingcar_archive.collector", *_common_arguments(args)]
-                plan_commands = [("bootstrap inventory", inventory_command), *_worker_commands(args, bootstrap_due=False)]
-                commands_to_run = [(name, command, True) for name, command in plan_commands]
-            else:
-                commands_to_run = [(name, command, False) for name, command in _worker_commands(args, bootstrap_due=bootstrap_due)]
-            results: list[int] = []
-            for name, command, worker_plan_only in commands_to_run:
-                results.append(
-                    _run_worker(
-                        name,
-                        command,
-                        repository_root=repository_root,
-                        plan_only=worker_plan_only,
-                    )
+            print(f"Browser profile: {args.profile_dir}")
+            print("Browser contexts: one for the full runtime session")
+            run_duration = (
+                "until manually stopped"
+                if args.run_hours == 0
+                else f"{args.run_hours:g} hour(s)"
+            )
+            print(f"Run duration: {run_duration}")
+            print("Authentication: one startup check; no automatic re-login mid-session")
+            print(
+                "Auction-list discovery: "
+                + (
+                    "not completed / resumable"
+                    if progress is None or progress.status != "completed"
+                    else f"last completed {progress.completed_at}"
                 )
-                if not args.plan_only:
-                    pause = read_site_access_pause(pause_path)
-                    if pause is not None:
-                        print(
-                            "Site access pause detected; stopping the remaining worker phases. "
-                            f"Reason: {pause.reason}"
-                        )
-                        break
-            print("\nPlan completed without collection." if args.plan_only else "\nRuntime cycle completed.")
+            )
+            print(
+                f"Bootstrap queue: {queue.completed} completed, "
+                f"{queue.in_progress} in progress, {queue.pending} pending, "
+                f"{queue.deferred} deferred, {queue.blocked} blocked."
+            )
+            print(
+                f"Bootstrap discovery due: {'yes' if bootstrap_due else 'no'}; "
+                f"refresh horizon {args.discovery_refresh_hours} hour(s)."
+            )
+            inventory_command = [
+                sys.executable,
+                "-m",
+                "exleasingcar_archive.collector",
+                *_common_arguments(args),
+            ]
+            plan_commands = [
+                ("bootstrap inventory", inventory_command),
+                *_worker_commands(args, bootstrap_due=False),
+            ]
+            results = [
+                _run_worker(
+                    name,
+                    command,
+                    repository_root=repository_root,
+                    plan_only=True,
+                )
+                for name, command in plan_commands
+            ]
+            print("Plan completed without opening Chromium or collecting data.")
             return 1 if any(code != 0 for code in results) else 0
     except CollectorAlreadyRunning as exc:
         print(str(exc), file=sys.stderr)

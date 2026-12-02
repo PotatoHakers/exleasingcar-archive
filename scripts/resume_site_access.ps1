@@ -25,4 +25,11 @@ if (-not (Test-Path -LiteralPath $markerPath -PathType Leaf)) {
 Remove-Item -LiteralPath $markerPath -Force
 Write-Host "Removed the site-access pause marker for $DatabasePath."
 Write-Host "Only do this after manually confirming the website permits normal access."
-Write-Host "The next scheduled trigger may open Chromium and authenticate using the configured credential store."
+
+if ($task) {
+    Start-ScheduledTask -TaskName $taskName
+    Write-Host "Started the registered long-lived runtime task."
+}
+else {
+    Write-Host "No runtime task is registered. Register it before starting collection."
+}

@@ -58,6 +58,8 @@ def test_runtime_parser_defaults_bound_every_phase():
     assert args.bootstrap_max_auctions == 1
     assert args.live_max_run_seconds == 40
     assert args.routine_max_detail_pages_per_run == 16
+    assert args.run_hours == 24
+    assert args.poll_interval_seconds == 30
 
 
 def test_worker_command_sequence_and_discovery_interval():
@@ -149,3 +151,23 @@ def test_runtime_stops_after_a_worker_triggers_site_access_pause(tmp_path, monke
 
     assert runtime_runner.main(["--database", str(database_path)]) == 1
     assert worker_names == ["bootstrap/discovery"]
+
+
+
+def test_runtime_dispatches_to_long_lived_session_for_collection(tmp_path, monkeypatch):
+    from exleasingcar_archive import runtime_session
+
+    database_path = tmp_path / "archive.sqlite3"
+    database_path.touch()
+    seen = []
+
+    def fake_run_persistent_session(args):
+        seen.append(args)
+        return 7
+
+    monkeypatch.setattr(runtime_session, "run_persistent_session", fake_run_persistent_session)
+
+    assert runtime_runner.main(["--database", str(database_path)]) == 7
+    assert len(seen) == 1
+    assert seen[0].run_hours == 24
+    assert seen[0].poll_interval_seconds == 30
