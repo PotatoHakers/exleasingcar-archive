@@ -46,6 +46,13 @@ from .models import PriceType, SaleType, VehicleStatus
 from .parsers import ParsedLot, PriceObservation, parse_auction_list
 from .process_lock import CollectorAlreadyRunning, CollectorProcessLock
 from .scheduler import RunBudget, RunLimits
+from .site_access_guard import (
+    SITE_ACCESS_PAUSE_FILENAME,
+    SiteAccessPausedError,
+    detect_site_access_limit,
+    read_site_access_pause,
+    write_site_access_pause,
+)
 
 try:
     from playwright.sync_api import Error as PlaywrightError
@@ -625,12 +632,23 @@ class ExleasingcarCollector:
         *,
         page_delay_seconds: float = 1.5,
         save_html_snapshots: bool = False,
+        site_access_pause_path: Path | None = None,
     ) -> None:
         if page_delay_seconds < 0:
             raise ValueError("page_delay_seconds cannot be negative")
         if not isinstance(save_html_snapshots, bool):
             raise TypeError("save_html_snapshots must be bool")
         self.database = database
+        database_path = getattr(database, "path", None)
+        self.site_access_pause_path = (
+            Path(site_access_pause_path)
+            if site_access_pause_path is not None
+            else (
+                Path(database_path).parent / SITE_ACCESS_PAUSE_FILENAME
+                if database_path is not None
+                else None
+            )
+        )
         self.raw_dir = raw_dir
         self.page_delay_seconds = page_delay_seconds
         self.save_html_snapshots = save_html_snapshots
@@ -1280,10 +1298,43 @@ class ExleasingcarCollector:
             )
         return username, password
 
+    def _pause_site_access(self, page: Any, *, reason: str) -> None:
+        """Persist a site-access circuit breaker before aborting this worker."""
+        if self.site_access_pause_path is not None:
+            pause = write_site_access_pause(
+                self.site_access_pause_path,
+                reason=reason,
+                page_url=str(getattr(page, "url", "")),
+            )
+            marker = str(self.site_access_pause_path)
+            reason = pause.reason
+        else:
+            marker = "no persistent marker path is configured"
+        raise SiteAccessPausedError(
+            f"Automatic collection paused: {reason}. "
+            f"Resolve site access manually and remove the pause marker ({marker}) "
+            "before resuming."
+        )
+
     def _authenticate(self, page: Any, *, reason: str) -> bool:
         """Perform the ordinary site login and its visible Continue acknowledgement."""
+        if self.site_access_pause_path is not None:
+            existing_pause = read_site_access_pause(self.site_access_pause_path)
+            if existing_pause is not None:
+                raise SiteAccessPausedError(
+                    "Automatic collection is paused by the site-access circuit breaker: "
+                    f"{existing_pause.reason}"
+                )
+
         if self._is_logged_in(page):
             return True
+
+        body_text = self._page_body_text(page)
+        if detect_site_access_limit(body_text):
+            self._pause_site_access(
+                page,
+                reason="The source website displayed a usage limit or request-throttling page",
+            )
 
         print(f"Authentication required: {reason}")
         password_inputs = page.locator('input[type="password"]:visible')
@@ -1292,10 +1343,12 @@ class ExleasingcarCollector:
         if password_input is None:
             login_pattern = re.compile(r"^\s*Войти\s*$", re.IGNORECASE)
             if not self._click_visible_text(page, login_pattern):
-                raise RuntimeError(
-                    "The account is signed out, but the visible 'Войти' control "
-                    "was not found. The current page may have changed; inspect "
-                    f"the Chromium window. URL: {page.url}"
+                self._pause_site_access(
+                    page,
+                    reason=(
+                        "The site did not show its expected sign-in control; "
+                        "this may be a usage limit, verification gate, or site change"
+                    ),
                 )
             try:
                 page.wait_for_selector(
@@ -1367,14 +1420,19 @@ class ExleasingcarCollector:
                 re.IGNORECASE,
             )
             if verification_requested:
-                raise RuntimeError(
-                    "The site requested an additional CAPTCHA/verification step. "
-                    "Complete it manually in Chromium; the collector will not bypass it."
+                self._pause_site_access(
+                    page,
+                    reason=(
+                        "The source website requested CAPTCHA or additional "
+                        "account verification; automatic retries are disabled"
+                    ),
                 )
-            raise RuntimeError(
-                "The login form was submitted, but the authenticated account header "
-                "was not detected. Check whether the site requires additional "
-                "account/document verification."
+            self._pause_site_access(
+                page,
+                reason=(
+                    "The login form was submitted but the authenticated account "
+                    "header was not detected"
+                ),
             )
 
         print("Exleasingcar account session confirmed.")

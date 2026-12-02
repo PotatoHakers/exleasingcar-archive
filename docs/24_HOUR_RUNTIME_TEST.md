@@ -6,7 +6,10 @@ does not run without the owner interactive Windows session.
 
 ## Work included in each cycle
 
-The task triggers the dispatcher once per minute. The dispatcher runs due phases
+The task triggers the dispatcher every 15 minutes by default (configurable from
+5 to 60 minutes at installation). A site-access circuit breaker prevents further
+browser startups after a usage limit, CAPTCHA, unexpected sign-in gate, or failed
+account verification is detected. The dispatcher runs due phases
 sequentially and each child uses the existing collector.lock:
 
 1. **Bootstrap and inventory discovery** resumes pending/in-progress auctions
@@ -60,6 +63,12 @@ It does not create an empty database.
        Stop-ScheduledTask -TaskName "ExleasingcarArchive-24hRuntime" -ErrorAction SilentlyContinue
        .\scripts\uninstall_24h_runtime_task.ps1
 
+   If Chromium remains open, close only the process using this collector profile:
+
+       Get-CimInstance Win32_Process -Filter "Name = 'chrome.exe'" |
+           Where-Object { $_.CommandLine -like '*browser_profile*' } |
+           ForEach-Object { Stop-Process -Id $_.ProcessId -Force }
+
    The collector writes page checkpoints and releases its OS locks when the
    interrupted process exits. Do not delete the lock files.
 4. While the test task is stopped, capture a read-only baseline report:
@@ -79,8 +88,9 @@ It does not create an empty database.
 
        .\scripts\install_24h_runtime_task.ps1 -DatabasePath data\exleasingcar_archive.sqlite3
 
-   The first run starts shortly after registration and repeats every minute
-   for 24 hours. The task runs as the current interactive user with limited
+   The first run starts shortly after registration and repeats every 15 minutes
+   for 24 hours by default. To select another interval, pass for example
+   -IntervalMinutes 30 (allowed range: 5-60). The task runs as the current interactive user with limited
    privileges; it does not store a password or elevate. Each invocation
    appends stdout/stderr and its exit status to
    `data\runtime_logs\runtime-YYYYMMDD.log`.
@@ -114,8 +124,20 @@ persisted cursors and retry schedule make later runs resumable, but do not
 guarantee gap-free observations during an outage.
 
 Check Task Scheduler Last Run Result and console/log output if a worker fails.
-The dispatcher continues to later phases after a failed child and returns a
-non-zero exit code so the failed cycle is visible.
+The dispatcher continues to later phases after an ordinary failed child and
+returns a non-zero exit code. A site-access failure is different: it creates
+`data\site-access-paused.json` beside the selected database and stops the
+remaining phases. Later task triggers check this marker and exit without opening
+Chromium or submitting credentials.
+
+Do not repeatedly retry while the website displays a usage limit or verification
+page. Wait until the site itself permits normal access, verify that access manually
+in a normal browser, then explicitly clear the circuit breaker:
+
+    .\scripts\resume_site_access.ps1 -DatabasePath data\exleasingcar_archive.sqlite3
+
+This command removes only the pause marker. It does not modify SQLite data or
+the Chromium profile. It refuses to run while the scheduled task is active.
 
 ## Ending and reviewing the test
 
@@ -123,7 +145,8 @@ After 24 hours, stop/remove the task:
 
     .\scripts\uninstall_24h_runtime_task.ps1
 
-Then run the existing read-only validation and coverage reports against the
+If Chromium remains open, use the profile-scoped process command from the
+shutdown step above. Then run the existing read-only validation and coverage reports against the
 same archive DB. Review SQLite integrity and foreign keys, bootstrap queue
 status, catalogue page checkpoints, deferred API work, last API/detail check
 times, price observations, and auction events. Compare them with the pre-test

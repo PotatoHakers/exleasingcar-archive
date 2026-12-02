@@ -18,6 +18,7 @@ from pathlib import Path
 from .collector import AUCTION_LIST_URL, DEFAULT_DATABASE, DEFAULT_PROFILE_DIR, DEFAULT_RAW_DIR
 from .database import ArchiveDatabase
 from .process_lock import CollectorAlreadyRunning, CollectorProcessLock
+from .site_access_guard import read_site_access_pause, site_access_pause_path
 
 
 def _parse_aware_timestamp(value: str) -> datetime | None:
@@ -148,6 +149,16 @@ def main(argv: list[str] | None = None) -> int:
     if not args.database.is_file():
         raise SystemExit(f"Archive database not found: {args.database}. Complete the initial bootstrap first.")
 
+    pause_path = site_access_pause_path(args.database)
+    if not args.plan_only:
+        pause = read_site_access_pause(pause_path)
+        if pause is not None:
+            print(
+                "Site access is paused by the circuit breaker; no browser will be opened. "
+                f"Reason: {pause.reason}; marker: {pause_path}"
+            )
+            return 0
+
     repository_root = Path(__file__).resolve().parents[2]
     runtime_lock_path = args.database.parent / "runtime.lock"
     try:
@@ -172,10 +183,24 @@ def main(argv: list[str] | None = None) -> int:
                 commands_to_run = [(name, command, True) for name, command in plan_commands]
             else:
                 commands_to_run = [(name, command, False) for name, command in _worker_commands(args, bootstrap_due=bootstrap_due)]
-            results = [
-                _run_worker(name, command, repository_root=repository_root, plan_only=plan_only)
-                for name, command, plan_only in commands_to_run
-            ]
+            results: list[int] = []
+            for name, command, worker_plan_only in commands_to_run:
+                results.append(
+                    _run_worker(
+                        name,
+                        command,
+                        repository_root=repository_root,
+                        plan_only=worker_plan_only,
+                    )
+                )
+                if not args.plan_only:
+                    pause = read_site_access_pause(pause_path)
+                    if pause is not None:
+                        print(
+                            "Site access pause detected; stopping the remaining worker phases. "
+                            f"Reason: {pause.reason}"
+                        )
+                        break
             print("\nPlan completed without collection." if args.plan_only else "\nRuntime cycle completed.")
             return 1 if any(code != 0 for code in results) else 0
     except CollectorAlreadyRunning as exc:

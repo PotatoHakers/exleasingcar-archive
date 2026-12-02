@@ -26,9 +26,19 @@ try {
         # -u makes parent and child Python progress visible in the log immediately.
         # Redirect native stderr before Tee-Object so tracebacks stay in the log
         # without PowerShell 5 escalating NativeCommandError.
-        & $python -u -m exleasingcar_archive.runtime_runner @args 2>&1 |
-            Tee-Object -FilePath $logFile -Append
-        $exitCode = $LASTEXITCODE
+        # Windows PowerShell 5 can promote native stderr records to terminating
+        # NativeCommandError values when ErrorActionPreference is Stop. Continue
+        # here so Tee-Object captures the complete Python traceback.
+        $nativeErrorActionPreference = $ErrorActionPreference
+        try {
+            $ErrorActionPreference = "Continue"
+            & $python -u -m exleasingcar_archive.runtime_runner @args 2>&1 |
+                Tee-Object -FilePath $logFile -Append
+            $exitCode = $LASTEXITCODE
+        }
+        finally {
+            $ErrorActionPreference = $nativeErrorActionPreference
+        }
     }
     catch {
         $exitCode = 1

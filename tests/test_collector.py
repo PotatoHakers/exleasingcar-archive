@@ -2040,3 +2040,35 @@ def test_catalogue_mismatch_is_saved_as_unexpected_page_and_left_uncheckpointed(
 def test_collector_parser_supports_configurable_auction_discovery_interval():
     args = build_argument_parser().parse_args(["--discovery-refresh-hours", "2"])
     assert args.discovery_refresh_hours == 2
+
+
+
+def test_usage_limit_page_pauses_authentication_without_submitting_credentials(tmp_path):
+    from exleasingcar_archive.collector import SiteAccessPausedError
+    from exleasingcar_archive.site_access_guard import read_site_access_pause
+
+    class BodyLocator:
+        def inner_text(self, *, timeout):
+            return "Usage Limit Reached. You've reached your current usage limit."
+
+    class FakePage:
+        url = "https://www.exleasingcar.com/ru/завершение-регистрации?token=private"
+
+        def locator(self, selector):
+            assert selector == "body"
+            return BodyLocator()
+
+    marker_path = tmp_path / "site-access-paused.json"
+    collector = ExleasingcarCollector(
+        database=None,
+        raw_dir=tmp_path,
+        site_access_pause_path=marker_path,
+    )
+
+    with pytest.raises(SiteAccessPausedError, match="Automatic collection paused"):
+        collector._authenticate(FakePage(), reason="test sign-in check")
+
+    pause = read_site_access_pause(marker_path)
+    assert pause is not None
+    assert "usage limit" in pause.reason.lower()
+    assert "token=private" not in marker_path.read_text(encoding="utf-8")
