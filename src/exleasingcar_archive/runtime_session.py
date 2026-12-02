@@ -243,7 +243,7 @@ def _run_bootstrap_phase(
             _check_page_access(collector, page)
             database.mark_bootstrap_auction_failed(
                 listing.exleasingcar_auction_id,
-                error_code=type(exc).__name__,
+                error_code="collection_error",
             )
             print(
                 f"  Bootstrap auction {item.auction_id} failed: "
@@ -653,6 +653,19 @@ def run_persistent_session(args: Any) -> int:
                             )
                             break
                         except (PlaywrightError, OSError, RuntimeError, TypeError, ValueError, sqlite3.Error) as exc:
+                            # Check the currently displayed page after any failed
+                            # navigation/parse. If the site redirected to its login
+                            # or usage-limit screen, pause instead of trying again
+                            # on the next poll.
+                            try:
+                                _check_page_access(collector, page)
+                            except SiteAccessPausedError as pause_exc:
+                                print(
+                                    f"Site access paused safely: {pause_exc}",
+                                    flush=True,
+                                )
+                                break
+
                             # Keep the same browser/context for transient failures.
                             # Authentication is never retried automatically mid-session.
                             print(
