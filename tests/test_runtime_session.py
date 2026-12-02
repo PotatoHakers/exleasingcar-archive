@@ -5,7 +5,7 @@ import pytest
 
 from exleasingcar_archive.collector import ExleasingcarCollector
 from exleasingcar_archive.runtime_session import _check_page_access, _discovery_is_due
-from exleasingcar_archive.site_access_guard import SiteAccessPausedError, read_site_access_pause
+from exleasingcar_archive.site_access_guard import read_site_access_pause, SiteAccessPausedError
 
 
 NOW = datetime(2026, 12, 2, 10, 0, tzinfo=timezone.utc)
