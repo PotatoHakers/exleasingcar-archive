@@ -3,10 +3,6 @@ from types import SimpleNamespace
 
 import pytest
 
-from exleasingcar_archive.collector import ExleasingcarCollector
-from exleasingcar_archive.runtime_session import _check_page_access, _discovery_is_due
-from exleasingcar_archive.site_access_guard import SiteAccessPausedError, read_site_access_pause
-
 
 NOW = datetime(2026, 12, 2, 10, 0, tzinfo=timezone.utc)
 
@@ -20,6 +16,8 @@ class FakeDatabase:
 
 
 def test_discovery_is_due_when_never_completed_or_incomplete():
+    from exleasingcar_archive.runtime_session import _discovery_is_due
+
     assert _discovery_is_due(FakeDatabase(), now=NOW, refresh_hours=2)
     assert _discovery_is_due(
         FakeDatabase(SimpleNamespace(status="in_progress", completed_at=None)),
@@ -29,6 +27,8 @@ def test_discovery_is_due_when_never_completed_or_incomplete():
 
 
 def test_discovery_is_due_only_after_refresh_window():
+    from exleasingcar_archive.runtime_session import _discovery_is_due
+
     fresh = FakeDatabase(
         SimpleNamespace(
             status="completed",
@@ -46,6 +46,13 @@ def test_discovery_is_due_only_after_refresh_window():
 
 
 def test_lost_session_pauses_without_attempting_another_login(tmp_path):
+    from exleasingcar_archive.collector import ExleasingcarCollector
+    from exleasingcar_archive.runtime_session import _check_page_access
+    from exleasingcar_archive.site_access_guard import (
+        SiteAccessPausedError,
+        read_site_access_pause,
+    )
+
     class BodyLocator:
         def inner_text(self, *, timeout):
             return "Войти"
