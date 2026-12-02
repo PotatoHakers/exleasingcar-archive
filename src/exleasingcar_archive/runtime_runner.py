@@ -8,6 +8,7 @@ time; the separate runtime.lock prevents overlapping dispatcher cycles.
 from __future__ import annotations
 
 import argparse
+import math
 import os
 import subprocess
 import sys
@@ -152,8 +153,8 @@ def main(argv: list[str] | None = None) -> int:
             raise SystemExit(f"--{field.replace('_', '-')} must be positive")
     if args.page_delay < 0:
         raise SystemExit("--page-delay cannot be negative")
-    if args.run_hours < 0:
-        raise SystemExit("--run-hours must be zero (unlimited) or positive")
+    if not math.isfinite(args.run_hours) or args.run_hours < 0:
+        raise SystemExit("--run-hours must be a finite non-negative number")
     if args.poll_interval_seconds <= 0:
         raise SystemExit("--poll-interval-seconds must be positive")
     if not args.database.is_file():

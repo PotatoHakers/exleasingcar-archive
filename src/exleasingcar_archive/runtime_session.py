@@ -7,6 +7,7 @@ sidecars allow safe resumption after a deliberate restart.
 """
 from __future__ import annotations
 
+import math
 import re
 import sqlite3
 import time
@@ -156,6 +157,14 @@ def _run_bootstrap_phase(
     snapshot_dir: Path,
 ) -> None:
     now = datetime.now(timezone.utc)
+    budget = RunBudget(
+        RunLimits(
+            max_duration_seconds=args.bootstrap_max_run_seconds,
+            max_catalog_pages=args.bootstrap_max_catalog_pages,
+            max_live_lots=300,
+            max_detail_pages=0,
+        )
+    )
     if _discovery_is_due(
         database,
         now=now,
@@ -174,20 +183,12 @@ def _run_bootstrap_phase(
             )
         _check_page_access(collector, page)
         initial_html = page.content()
-        discovery_budget = RunBudget(
-            RunLimits(
-                max_duration_seconds=args.bootstrap_max_run_seconds,
-                max_catalog_pages=args.bootstrap_max_catalog_pages,
-                max_live_lots=300,
-                max_detail_pages=0,
-            )
-        )
         progress, pages_processed = collector._discover_auction_pages(
             page,
             initial_page_url=page.url,
             initial_html=initial_html,
             snapshot_dir=snapshot_dir,
-            run_budget=discovery_budget,
+            run_budget=budget,
             force=False,
             refresh_after_seconds=args.discovery_refresh_hours * 60 * 60,
         )
@@ -210,14 +211,6 @@ def _run_bootstrap_phase(
         print("Bootstrap: no pending or resumable auctions.")
         return
 
-    budget = RunBudget(
-        RunLimits(
-            max_duration_seconds=args.bootstrap_max_run_seconds,
-            max_catalog_pages=args.bootstrap_max_catalog_pages,
-            max_live_lots=300,
-            max_detail_pages=0,
-        )
-    )
     for item in queue_items:
         state = budget.snapshot()
         if state.expired or state.catalog_pages_used >= args.bootstrap_max_catalog_pages:
@@ -512,8 +505,8 @@ def run_persistent_session(args: Any) -> int:
     """
     if not args.database.is_file():
         raise SystemExit(f"Archive database not found: {args.database}")
-    if args.run_hours < 0:
-        raise SystemExit("--run-hours must be zero (unlimited) or positive")
+    if not math.isfinite(args.run_hours) or args.run_hours < 0:
+        raise SystemExit("--run-hours must be a finite non-negative number")
     if args.poll_interval_seconds <= 0:
         raise SystemExit("--poll-interval-seconds must be positive")
 
@@ -529,168 +522,170 @@ def run_persistent_session(args: Any) -> int:
     runtime_lock_path = args.database.parent / "runtime.lock"
     collector_lock_path = args.database.parent / "collector.lock"
     try:
-        with CollectorProcessLock(runtime_lock_path):
-            with CollectorProcessLock(collector_lock_path):
-                database = ArchiveDatabase(args.database)
-                database.initialize()
-                args.profile_dir.mkdir(parents=True, exist_ok=True)
-                args.raw_dir.mkdir(parents=True, exist_ok=True)
+        with CollectorProcessLock(runtime_lock_path), CollectorProcessLock(collector_lock_path):
+            database = ArchiveDatabase(args.database)
+            database.initialize()
+            args.profile_dir.mkdir(parents=True, exist_ok=True)
+            args.raw_dir.mkdir(parents=True, exist_ok=True)
 
-                live_schedule = RoutineSchedule(
-                    args.database.with_name(args.database.stem + ".live-schedule.sqlite3")
-                )
-                routine_schedule = RoutineSchedule(
-                    args.database.with_name(args.database.stem + ".routine-schedule.sqlite3")
-                )
-                live_schedule.initialize()
-                routine_schedule.initialize()
+            live_schedule = RoutineSchedule(
+                args.database.with_name(args.database.stem + ".live-schedule.sqlite3")
+            )
+            routine_schedule = RoutineSchedule(
+                args.database.with_name(args.database.stem + ".routine-schedule.sqlite3")
+            )
+            live_schedule.initialize()
+            routine_schedule.initialize()
 
-                collector = ExleasingcarCollector(
-                    database,
-                    args.raw_dir,
-                    page_delay_seconds=args.page_delay,
+            collector = ExleasingcarCollector(
+                database,
+                args.raw_dir,
+                page_delay_seconds=args.page_delay,
+            )
+            try:
+                from playwright.sync_api import sync_playwright
+            except ImportError as exc:
+                raise SystemExit(
+                    "Playwright is not installed. Run: "
+                    "python -m pip install -r requirements-collector.txt"
+                ) from exc
+
+            session_stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+            snapshot_dir = args.raw_dir / f"runtime_session_{session_stamp}"
+            snapshot_dir.mkdir(parents=True, exist_ok=True)
+
+            deadline = (
+                None
+                if args.run_hours == 0
+                else time.monotonic() + args.run_hours * 60 * 60
+            )
+            cycle_number = 0
+            print("Starting one long-lived Exleasingcar browser session.", flush=True)
+            print(f"Archive database: {args.database}", flush=True)
+            print(f"Browser profile: {args.profile_dir}", flush=True)
+            print(
+                "Run duration: "
+                + ("until manually stopped" if deadline is None else f"{args.run_hours:g} hour(s)"),
+                flush=True,
+            )
+            print(
+                "One Playwright context will be reused for bootstrap, live-watch, "
+                "routine refresh, and detail enrichment.",
+                flush=True,
+            )
+
+            with sync_playwright() as playwright:
+                context = playwright.chromium.launch_persistent_context(
+                    user_data_dir=str(args.profile_dir),
+                    headless=False,
+                    viewport={"width": 1440, "height": 1000},
                 )
                 try:
-                    from playwright.sync_api import sync_playwright
-                except ImportError as exc:
-                    raise SystemExit(
-                        "Playwright is not installed. Run: "
-                        "python -m pip install -r requirements-collector.txt"
-                    ) from exc
-
-                session_stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-                snapshot_dir = args.raw_dir / f"runtime_session_{session_stamp}"
-                snapshot_dir.mkdir(parents=True, exist_ok=True)
-
-                deadline = (
-                    None
-                    if args.run_hours == 0
-                    else time.monotonic() + args.run_hours * 60 * 60
-                )
-                cycle_number = 0
-                print("Starting one long-lived Exleasingcar browser session.", flush=True)
-                print(f"Archive database: {args.database}", flush=True)
-                print(f"Browser profile: {args.profile_dir}", flush=True)
-                print(
-                    "Run duration: "
-                    + ("until manually stopped" if deadline is None else f"{args.run_hours:g} hour(s)"),
-                    flush=True,
-                )
-                print(
-                    "One Playwright context will be reused for bootstrap, live-watch, "
-                    "routine refresh, and detail enrichment.",
-                    flush=True,
-                )
-
-                with sync_playwright() as playwright:
-                    context = playwright.chromium.launch_persistent_context(
-                        user_data_dir=str(args.profile_dir),
-                        headless=False,
-                        viewport={"width": 1440, "height": 1000},
+                    page = context.pages[0] if context.pages else context.new_page()
+                    collector.recorder.attach(context)
+                    _open_authenticated_session(
+                        collector,
+                        page,
+                        auction_list_url=args.auction_list_url or AUCTION_LIST_URL,
                     )
-                    try:
-                        page = context.pages[0] if context.pages else context.new_page()
-                        collector.recorder.attach(context)
-                        _open_authenticated_session(
-                            collector,
-                            page,
-                            auction_list_url=args.auction_list_url or AUCTION_LIST_URL,
-                        )
-                        print(
-                            "Browser session ready. Authentication is checked once at startup; "
-                            "a later sign-in gate pauses the process instead of resubmitting credentials.",
-                            flush=True,
-                        )
+                    print(
+                        "Browser session ready. Authentication is checked once at startup; "
+                        "a later sign-in gate pauses the process instead of resubmitting credentials.",
+                        flush=True,
+                    )
 
-                        while deadline is None or time.monotonic() < deadline:
-                            pause = read_site_access_pause(pause_path)
-                            if pause is not None:
-                                print(
-                                    "Site-access circuit breaker is active; stopping the session. "
-                                    f"Reason: {pause.reason}",
-                                    flush=True,
-                                )
-                                break
-
-                            if page.is_closed():
-                                raise RuntimeError(
-                                    "The persistent collector browser page was closed. "
-                                    "The runtime will stop rather than launch a new browser session."
-                                )
-
-                            cycle_number += 1
-                            cycle_started = datetime.now(timezone.utc)
+                    while deadline is None or time.monotonic() < deadline:
+                        pause = read_site_access_pause(pause_path)
+                        if pause is not None:
                             print(
-                                f"\n===== shared-browser cycle {cycle_number} "
-                                f"started: {cycle_started.isoformat()} =====",
+                                "Site-access circuit breaker is active; stopping the session. "
+                                f"Reason: {pause.reason}",
                                 flush=True,
                             )
-                            try:
-                                _run_bootstrap_phase(
-                                    collector,
-                                    database,
-                                    page,
-                                    args=args,
-                                    snapshot_dir=snapshot_dir,
-                                )
-                                _check_page_access(collector, page)
+                            break
 
-                                _run_live_phase(
-                                    collector,
-                                    database,
-                                    live_schedule,
-                                    page,
-                                    args=args,
-                                    snapshot_dir=snapshot_dir,
-                                )
-                                _check_page_access(collector, page)
+                        if page.is_closed():
+                            raise RuntimeError(
+                                "The persistent collector browser page was closed. "
+                                "The runtime will stop rather than launch a new browser session."
+                            )
 
-                                _run_routine_phase(
-                                    collector,
-                                    database,
-                                    routine_schedule,
-                                    page,
-                                    args=args,
-                                    snapshot_dir=snapshot_dir,
-                                )
-                                _check_page_access(collector, page)
-                            except SiteAccessPausedError as exc:
-                                print(
-                                    f"Site access paused safely: {exc}",
-                                    flush=True,
-                                )
-                                break
-                            except (PlaywrightError, OSError, RuntimeError, TypeError, ValueError, sqlite3.Error) as exc:
-                                # Keep the same browser/context for transient failures.
-                                # Authentication is never retried automatically mid-session.
-                                print(
-                                    f"Runtime cycle failed without relaunching Chromium: "
-                                    f"{type(exc).__name__}: {exc}",
-                                    flush=True,
-                                )
-
-                            print_ingestion_summary(
+                        cycle_number += 1
+                        cycle_started = datetime.now(timezone.utc)
+                        print(
+                            f"\n===== shared-browser cycle {cycle_number} "
+                            f"started: {cycle_started.isoformat()} =====",
+                            flush=True,
+                        )
+                        try:
+                            _run_bootstrap_phase(
                                 collector,
-                                phase="Long-lived session totals",
+                                database,
+                                page,
+                                args=args,
+                                snapshot_dir=snapshot_dir,
                             )
-                            _clear_captured_response_buffers(collector)
+                            _check_page_access(collector, page)
+
+                            _run_live_phase(
+                                collector,
+                                database,
+                                live_schedule,
+                                page,
+                                args=args,
+                                snapshot_dir=snapshot_dir,
+                            )
+                            _check_page_access(collector, page)
+
+                            _run_routine_phase(
+                                collector,
+                                database,
+                                routine_schedule,
+                                page,
+                                args=args,
+                                snapshot_dir=snapshot_dir,
+                            )
+                            _check_page_access(collector, page)
+                        except SiteAccessPausedError as exc:
                             print(
-                                f"===== shared-browser cycle {cycle_number} finished: "
-                                f"{datetime.now(timezone.utc).isoformat()} =====",
+                                f"Site access paused safely: {exc}",
+                                flush=True,
+                            )
+                            break
+                        except (PlaywrightError, OSError, RuntimeError, TypeError, ValueError, sqlite3.Error) as exc:
+                            # Keep the same browser/context for transient failures.
+                            # Authentication is never retried automatically mid-session.
+                            print(
+                                f"Runtime cycle failed without relaunching Chromium: "
+                                f"{type(exc).__name__}: {exc}",
                                 flush=True,
                             )
 
-                            if deadline is not None and time.monotonic() >= deadline:
-                                break
-                            time.sleep(args.poll_interval_seconds)
-
+                        print_ingestion_summary(
+                            collector,
+                            phase="Long-lived session totals",
+                        )
+                        _clear_captured_response_buffers(collector)
                         print(
-                            f"Long-lived browser session ended after {cycle_number} cycle(s).",
+                            f"===== shared-browser cycle {cycle_number} finished: "
+                            f"{datetime.now(timezone.utc).isoformat()} =====",
                             flush=True,
                         )
-                    finally:
-                        context.close()
-                return 0
+
+                        if deadline is not None and time.monotonic() >= deadline:
+                            break
+                        time.sleep(args.poll_interval_seconds)
+
+                    print(
+                        f"Long-lived browser session ended after {cycle_number} cycle(s).",
+                        flush=True,
+                    )
+                finally:
+                    context.close()
+            return 0
+    except SiteAccessPausedError as exc:
+        print(f"Site access paused safely: {exc}")
+        return 0
     except CollectorAlreadyRunning as exc:
         print(str(exc))
         return 2
