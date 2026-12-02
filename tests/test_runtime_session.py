@@ -3,7 +3,6 @@ from types import SimpleNamespace
 
 import pytest
 
-
 NOW = datetime(2026, 12, 2, 10, 0, tzinfo=timezone.utc)
 
 
