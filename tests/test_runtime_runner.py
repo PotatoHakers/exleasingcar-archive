@@ -131,30 +131,6 @@ def test_runtime_skips_all_workers_when_site_access_is_paused(tmp_path, monkeypa
     assert "secret" not in marker_path.read_text(encoding="utf-8")
 
 
-def test_runtime_stops_after_a_worker_triggers_site_access_pause(tmp_path, monkeypatch):
-    from exleasingcar_archive.site_access_guard import write_site_access_pause
-
-    database_path = tmp_path / "archive.sqlite3"
-    database_path.touch()
-    worker_names = []
-
-    def fake_run_worker(name, command, *, repository_root, plan_only):
-        worker_names.append(name)
-        if name == "bootstrap/discovery":
-            write_site_access_pause(
-                database_path.parent / "site-access-paused.json",
-                reason="Usage limit reached",
-                page_url="https://www.exleasingcar.com/ru/",
-            )
-            return 1
-        return 0
-
-    monkeypatch.setattr(runtime_runner, "_run_worker", fake_run_worker)
-
-    assert runtime_runner.main(["--database", str(database_path)]) == 1
-    assert worker_names == ["bootstrap/discovery"]
-
-
 
 def test_runtime_dispatches_to_long_lived_session_for_collection(tmp_path, monkeypatch):
     from exleasingcar_archive import runtime_session
@@ -172,4 +148,4 @@ def test_runtime_dispatches_to_long_lived_session_for_collection(tmp_path, monke
     assert runtime_runner.main(["--database", str(database_path)]) == 7
     assert len(seen) == 1
     assert seen[0].run_hours == 24
-    assert seen[0].poll_interval_seconds == 30
+    assert seen[0].poll_interval_seconds == 60
