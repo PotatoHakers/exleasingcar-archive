@@ -12,7 +12,7 @@ Windows service.
 
 ## Scheduling inside the long-lived process
 
-The loop checks due work every 30 seconds by default. Per-auction schedules
+The loop checks due work every 60 seconds by default. Per-auction schedules
 decide whether any network request is due:
 
 1. **Auction-list discovery and bootstrap.** Incomplete discovery resumes from
@@ -33,7 +33,7 @@ the bootstrap queue remain persisted in SQLite. The runtime holds both
 runtime.lock and collector.lock for its lifetime, preventing another collector
 from using the same database or profile concurrently.
 
-The 30-second loop is not a command to request the website every 30 seconds.
+The 60-second loop is not a command to request the website every 60 seconds.
 The live and routine schedules continue to enforce their own 15-minute,
 five-minute, 12-hour, and two-hour intervals.
 

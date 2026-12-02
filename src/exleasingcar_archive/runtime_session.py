@@ -349,7 +349,7 @@ def _run_live_phase(
 
         status = _latest_routine_scan_status(database, scheduled.auction_id)
         pending_api_pages = database.get_pending_catalog_api_pages(scheduled.auction_id)
-        if status == "completed" and not pending_api_pages:
+        if status == "completed":
             live_lots = _latest_live_lot_count(database, scheduled.auction_id)
             interval = (
                 timedelta(minutes=args.refresh_interval_minutes)
@@ -361,14 +361,20 @@ def _run_live_phase(
                 at=datetime.now(timezone.utc),
                 interval=interval,
             )
+            pending_note = (
+                f"; {len(pending_api_pages)} API page(s) remain durably queued for later replay"
+                if pending_api_pages
+                else ""
+            )
             print(
                 f"  Live auction {scheduled.auction_id}: {live_lots} live lot(s); "
-                f"next check in {int(interval.total_seconds() // 60)} minute(s)."
+                f"next check in {int(interval.total_seconds() // 60)} minute(s)"
+                f"{pending_note}."
             )
         else:
             print(
-                f"  Live auction {scheduled.auction_id}: scan/API queue remains "
-                "resumable; it stays due."
+                f"  Live auction {scheduled.auction_id}: catalogue scan remains "
+                "resumable and due."
             )
 
 

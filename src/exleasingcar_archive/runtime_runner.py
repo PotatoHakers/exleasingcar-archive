@@ -54,7 +54,7 @@ def build_argument_parser() -> argparse.ArgumentParser:
     parser.add_argument("--auction-list-url", default=AUCTION_LIST_URL)
     parser.add_argument("--plan-only", action="store_true")
     parser.add_argument("--run-hours", type=float, default=24, help="Session duration in hours; 0 runs until manually stopped.")
-    parser.add_argument("--poll-interval-seconds", type=float, default=30)
+    parser.add_argument("--poll-interval-seconds", type=float, default=60)
     parser.add_argument("--discovery-refresh-hours", type=int, default=2)
     parser.add_argument("--same-day-end-refresh-hours", type=int, default=2)
     parser.add_argument("--bootstrap-max-auctions", type=int, default=1)
