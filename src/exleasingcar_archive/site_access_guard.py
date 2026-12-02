@@ -91,12 +91,12 @@ def read_site_access_pause(path: str | Path) -> SiteAccessPause | None:
     try:
         payload = json.loads(marker_path.read_text(encoding="utf-8"))
         if not isinstance(payload, dict):
-            raise ValueError("pause marker is not a JSON object")
+            raise TypeError("pause marker is not a JSON object")
         paused_at = payload.get("paused_at")
         reason = payload.get("reason")
         page_url = payload.get("page_url")
         if not isinstance(paused_at, str) or not isinstance(reason, str):
-            raise ValueError("pause marker is missing required fields")
+            raise TypeError("pause marker is missing required fields")
         if page_url is not None and not isinstance(page_url, str):
             raise ValueError("pause marker URL has an invalid type")
         return SiteAccessPause(
