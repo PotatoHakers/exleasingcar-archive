@@ -1,5 +1,7 @@
 param(
-    [string]$DatabasePath = "data\exleasingcar_archive.sqlite3"
+    [string]$DatabasePath = "data\exleasingcar_archive.sqlite3",
+    [ValidateRange(0, 8760)]
+    [double]$RunHours = 24
 )
 
 $ErrorActionPreference = "Stop"
@@ -25,17 +27,23 @@ if ($existingTask -and $existingTask.State -eq "Running") {
 }
 
 $currentUser = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
-$taskArguments = '-NoProfile -ExecutionPolicy Bypass -File "' + $runner + '" --database "' + $DatabasePath + '"'
+$taskArguments = '-NoProfile -ExecutionPolicy Bypass -File "' + $runner + '" --database "' + $DatabasePath + '" --run-hours ' + $RunHours
 $action = New-ScheduledTaskAction -Execute "powershell.exe" -Argument $taskArguments -WorkingDirectory $repositoryRoot
-$trigger = New-ScheduledTaskTrigger -Once -At (Get-Date).AddSeconds(15) -RepetitionInterval (New-TimeSpan -Minutes 1) -RepetitionDuration (New-TimeSpan -Days 1)
+$trigger = New-ScheduledTaskTrigger -Once -At (Get-Date).AddSeconds(15)
 $principal = New-ScheduledTaskPrincipal -UserId $currentUser -LogonType Interactive -RunLevel Limited
-$settings = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -StartWhenAvailable -ExecutionTimeLimit ([TimeSpan]::Zero) -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 5) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
+$settings = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -StartWhenAvailable -ExecutionTimeLimit ([TimeSpan]::Zero) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
 
-Register-ScheduledTask -TaskName $taskName -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Description "Runs bounded Exleasingcar Archive workers against $DatabasePath for a supervised 24-hour test." -Force | Out-Null
+Register-ScheduledTask -TaskName $taskName -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Description "Runs one long-lived Exleasingcar Archive browser session against $DatabasePath." -Force | Out-Null
 
 Write-Host "Registered $taskName for user $currentUser."
 Write-Host "Archive database: $DatabasePath"
-Write-Host "The first run starts in approximately 15 seconds; triggers repeat every minute for 24 hours."
-Write-Host "Task Scheduler ignores a new trigger while a previous cycle is still running."
+if ($RunHours -eq 0) {
+    Write-Host "The task starts once, opens Chromium once, and runs until manually stopped."
+}
+else {
+    Write-Host "The task starts once, opens Chromium once, and keeps that browser session for $RunHours hour(s)."
+}
+Write-Host "Bootstrap, live-watch, and routine schedules run inside one process and browser context."
 Write-Host "Keep this user session signed in and the computer awake and connected."
-Write-Host "Remove it after the test with scripts\uninstall_24h_runtime_task.ps1."
+Write-Host "RunHours = 0 keeps the browser session alive until you stop the task manually."
+Write-Host "Stop/remove it with scripts\uninstall_24h_runtime_task.ps1."

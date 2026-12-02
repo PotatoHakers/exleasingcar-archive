@@ -58,6 +58,10 @@ def test_runtime_parser_defaults_bound_every_phase():
     assert args.bootstrap_max_auctions == 1
     assert args.live_max_run_seconds == 40
     assert args.routine_max_detail_pages_per_run == 16
+    assert args.run_hours == 24
+    assert args.poll_interval_seconds == 60
+    assert args.refresh_interval_minutes == 5
+    assert args.watch_interval_minutes == 15
 
 
 def test_worker_command_sequence_and_discovery_interval():
@@ -98,3 +102,50 @@ def test_runtime_plan_only_initializes_existing_database_before_reading(tmp_path
         "routine/detail rotation",
     ]
     assert ArchiveDatabase(database_path).get_bootstrap_queue_summary().total == 0
+
+
+
+def test_runtime_skips_all_workers_when_site_access_is_paused(tmp_path, monkeypatch, capsys):
+    from exleasingcar_archive.site_access_guard import write_site_access_pause
+
+    database_path = tmp_path / "archive.sqlite3"
+    database_path.touch()
+    marker_path = tmp_path / "site-access-paused.json"
+    write_site_access_pause(
+        marker_path,
+        reason="Source website usage limit reached",
+        page_url="https://www.exleasingcar.com/ru/completion?token=secret",
+    )
+    worker_names = []
+
+    def fake_run_worker(name, command, *, repository_root, plan_only):
+        worker_names.append(name)
+        return 0
+
+    monkeypatch.setattr(runtime_runner, "_run_worker", fake_run_worker)
+
+    assert runtime_runner.main(["--database", str(database_path)]) == 0
+    assert worker_names == []
+    output = capsys.readouterr().out
+    assert "no browser will be opened" in output
+    assert "secret" not in marker_path.read_text(encoding="utf-8")
+
+
+
+def test_runtime_dispatches_to_long_lived_session_for_collection(tmp_path, monkeypatch):
+    from exleasingcar_archive import runtime_session
+
+    database_path = tmp_path / "archive.sqlite3"
+    database_path.touch()
+    seen = []
+
+    def fake_run_persistent_session(args):
+        seen.append(args)
+        return 7
+
+    monkeypatch.setattr(runtime_session, "run_persistent_session", fake_run_persistent_session)
+
+    assert runtime_runner.main(["--database", str(database_path)]) == 7
+    assert len(seen) == 1
+    assert seen[0].run_hours == 24
+    assert seen[0].poll_interval_seconds == 60
