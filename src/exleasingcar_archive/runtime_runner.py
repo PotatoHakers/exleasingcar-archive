@@ -64,6 +64,8 @@ def build_argument_parser() -> argparse.ArgumentParser:
     parser.add_argument("--live-max-run-seconds", type=float, default=40)
     parser.add_argument("--live-max-catalog-pages", type=int, default=8)
     parser.add_argument("--live-max-lots", type=int, default=300)
+    parser.add_argument("--refresh-interval-minutes", type=int, default=5)
+    parser.add_argument("--watch-interval-minutes", type=int, default=15)
     parser.add_argument("--routine-max-auctions", type=int, default=2)
     parser.add_argument("--routine-max-run-seconds", type=float, default=50)
     parser.add_argument("--routine-max-catalog-pages", type=int, default=6)
@@ -138,6 +140,7 @@ def main(argv: list[str] | None = None) -> int:
         "discovery_refresh_hours", "same_day_end_refresh_hours",
         "bootstrap_max_auctions", "bootstrap_max_catalog_pages",
         "live_max_auctions", "live_max_catalog_pages", "live_max_lots",
+        "refresh_interval_minutes", "watch_interval_minutes",
         "routine_max_auctions", "routine_max_catalog_pages", "routine_max_lots",
         "routine_max_detail_pages", "routine_max_detail_pages_per_run",
     )

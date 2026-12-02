@@ -352,9 +352,9 @@ def _run_live_phase(
         if status == "completed" and not pending_api_pages:
             live_lots = _latest_live_lot_count(database, scheduled.auction_id)
             interval = (
-                timedelta(minutes=args.live_refresh_interval_minutes)
+                timedelta(minutes=args.refresh_interval_minutes)
                 if live_lots
-                else timedelta(minutes=args.live_watch_interval_minutes)
+                else timedelta(minutes=args.watch_interval_minutes)
             )
             schedule.mark_succeeded(
                 scheduled.auction_id,

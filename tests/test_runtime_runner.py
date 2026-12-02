@@ -60,6 +60,8 @@ def test_runtime_parser_defaults_bound_every_phase():
     assert args.routine_max_detail_pages_per_run == 16
     assert args.run_hours == 24
     assert args.poll_interval_seconds == 30
+    assert args.refresh_interval_minutes == 5
+    assert args.watch_interval_minutes == 15
 
 
 def test_worker_command_sequence_and_discovery_interval():
